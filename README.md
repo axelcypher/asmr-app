@@ -66,6 +66,7 @@ Im Provider (Authentik) als Redirect-URI eintragen: `https://<host>/api/auth/sso
 | `ASMR_YTDLP` | Pfad zu yt-dlp | `yt-dlp` |
 | `ASMR_OIDC_CLIENT_ID` | aktiviert SSO | – |
 | `ASMR_OIDC_CLIENT_SECRET` | leer bei Public Client | – |
+| `ASMR_OIDC_CLIENT_SECRET_FILE` | Datei mit dem Client-Secret (z. B. `/run/secrets/asmr_oidc_client_secret`); ein gesetztes `ASMR_OIDC_CLIENT_SECRET` gewinnt, eine leere Datei gilt als nicht gesetzt, eine unlesbare bricht den Start ab | – |
 | `ASMR_OIDC_DISCOVERY_URL` | `.well-known/openid-configuration` des Providers | – |
 | `ASMR_OIDC_PROVIDER_NAME` | Name auf dem Login-Button | `SSO` |
 | `ASMR_OIDC_SCOPES` | angefragte Scopes | `openid email profile` |

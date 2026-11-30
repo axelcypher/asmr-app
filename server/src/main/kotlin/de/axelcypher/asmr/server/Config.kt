@@ -18,7 +18,9 @@ data class Config(
     val oidc: OidcConfig?,
 ) {
     companion object {
-        fun fromEnv(env: Map<String, String> = System.getenv()): Config {
+        fun fromEnv(rawEnv: Map<String, String> = System.getenv()): Config {
+            // Secrets dürfen auch als <NAME>_FILE kommen, siehe SecretFiles.kt.
+            val env = resolveFileVariables(rawEnv)
             fun value(name: String) = env[name]?.takeIf { it.isNotBlank() }
             val oidc = value("ASMR_OIDC_CLIENT_ID")?.let { clientId ->
                 OidcConfig(
