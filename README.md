@@ -42,8 +42,8 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   überspringt, z.B. Intros oder lange Pausen. Die Datei bleibt unverändert, die Marker gelten für alle, stehen auch in der
   Metadaten-Datei und lassen sich jederzeit ändern. „Pausen suchen“ schlägt stille Stellen vor. In der App ist der Track
   dann entsprechend kürzer, auch als Spur 2/3 und heruntergeladen; Downloads bekommen neue Marker, sobald die App den
-  Server erreicht. App-Versionen ohne diese Funktion spielen weiter alles. Bei MP3 mit variabler Bitrate kann ein
-  Schnitt leicht daneben liegen. API: `PATCH /api/items/{id}` mit `skips`, `GET /api/items/{id}/pauses`.
+  Server erreicht. App-Versionen ohne diese Funktion spielen weiter alles. Bei MP3 mit variabler Bitrate liest die App
+  beim Streamen bis zu jedem Schnitt mit, damit er genau sitzt; das kostet mehr Daten. API: `PATCH /api/items/{id}` mit `skips`, `GET /api/items/{id}/pauses`.
 - **Zugriff:** Admins schränken Ordner (samt Unterordnern) auf SSO-Gruppen und/oder einzelne
   Benutzer ein. Gesperrte Inhalte sind für andere unsichtbar, Admins sehen alles.
 - **Kuratierte Playlists:** Admins machen Konten zu Kuratoren (Weboberfläche → Benutzer). Neue Playlists

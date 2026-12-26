@@ -57,6 +57,7 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
             "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), "-map", "0:a:0",
             "-af", "$filter,ametadata=mode=print:file=-", "-f", "null", "-",
             slots = pauseSlot,
+            timeoutSeconds = PAUSES_TIMEOUT_SECONDS,
             timeoutMessage = "Die Suche nach Pausen hat zu lange gedauert",
         ) ?: return null
         return parsePauses(output.decodeToString())
@@ -90,6 +91,7 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
     private suspend fun execute(
         vararg arguments: String,
         slots: Semaphore = this.slots,
+        timeoutSeconds: Long = TIMEOUT_SECONDS,
         timeoutMessage: String = "Der Ausschnitt hat zu lange gedauert, bitte kürzer wählen",
     ): ByteArray? {
         // Abgebrochene Anfragen bemerkt der Server nicht: ohne Grenze stünden sie weiter vor allen anderen.
@@ -108,7 +110,7 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
         if (!acquired) throw BusyException("Gerade laufen zu viele Ausschnitte, bitte gleich noch einmal versuchen")
         try {
             val command = listOf(executable, "-v", "error", "-nostdin", *arguments)
-            val result = runInterruptible(Dispatchers.IO) { runMedia(command, TIMEOUT_SECONDS) }
+            val result = runInterruptible(Dispatchers.IO) { runMedia(command, timeoutSeconds) }
             if (result.timedOut) throw BusyException(timeoutMessage)
             return result.output
         } finally {
@@ -118,6 +120,9 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
 
     private companion object {
         const val TIMEOUT_SECONDS = 180L
+
+        /** Reicht auch für viele Stunden Ton auf einem langsamen NAS. */
+        const val PAUSES_TIMEOUT_SECONDS = 900L
         const val MAX_WAITING = 16
         const val MAX_WAIT_MS = 60_000L
     }

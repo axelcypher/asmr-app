@@ -126,7 +126,11 @@ dialog::backdrop { background: #000a; }
 .skips { padding: 14px 0; margin-bottom: 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .skips > * + * { margin-top: 10px; }
 .skips h3 { margin: 0; }
-.skip-bar { position: relative; height: 28px; background: var(--primary-soft); border-radius: 6px; cursor: pointer; overflow: hidden; }
+.skip-bar { position: relative; height: 28px; background: var(--primary-soft); border-radius: 6px; cursor: pointer; overflow: hidden; touch-action: pan-y; }
+.skip-state { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.skip-state button { padding: 5px 10px; }
+.skip-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.skip-actions button { padding: 7px 4px; }
 .skip-block { position: absolute; top: 0; bottom: 0; min-width: 2px; background: repeating-linear-gradient(135deg, var(--bg) 0 5px, var(--surface-2) 5px 10px); }
 .skip-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }
 .skip-steps { display: flex; align-items: center; justify-content: center; gap: 4px; }
@@ -145,6 +149,9 @@ dialog::backdrop { background: #000a; }
 button.plain { background: none; border-color: transparent; padding: 5px 7px; color: var(--primary); }
 @media (max-width: 480px) {
   .skip-row { flex-wrap: wrap; }
+  .skip-actions button { font-size: 13px; }
+  .skip-row button.plain, .skip-steps button.plain { min-width: 38px; min-height: 40px; }
+  .skip-steps { gap: 0; }
   .skips input.time { width: 82px; flex-basis: 82px; padding: 5px 4px; }
 }
 

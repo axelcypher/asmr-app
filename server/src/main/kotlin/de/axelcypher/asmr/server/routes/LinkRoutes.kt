@@ -168,7 +168,9 @@ fun Route.agentMediaRoutes(services: Services) {
         val files = services.items.files(id, call.viewer(services)) ?: notFound()
         val pauses = services.extractor.pauses(services.storedFile(files.audioPath).toPath(), minSeconds, threshold)
             ?: throw ApiException(HttpStatusCode.UnprocessableEntity, "Der Track hat keine lesbare Tonspur")
-        call.respond(pauses.map { it.copy(endSeconds = minOf(it.endSeconds, item.durationSeconds ?: it.endSeconds)) }.filter { it.endSeconds > it.startSeconds })
+        // Bis zum Schluss still, aber die Länge ist unbekannt: dann gibt es kein Ende, das sich eintragen ließe.
+        val length = item.durationSeconds ?: Double.MAX_VALUE
+        call.respond(pauses.map { it.copy(endSeconds = minOf(it.endSeconds, length)) }.filter { it.endSeconds > it.startSeconds && it.endSeconds < Double.MAX_VALUE })
     }
 
     // Einzelbild eines Videos: ?at=Sekunden

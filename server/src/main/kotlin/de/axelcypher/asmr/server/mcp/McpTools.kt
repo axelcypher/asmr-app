@@ -151,7 +151,7 @@ class McpTools(private val services: Services) {
             "set_item_skips",
             "Track beschneiden, ohne die Datei zu ändern: Der Player überspringt diese Teile (Intro, Outro, lange Pausen). " +
                 "Ersetzt ALLE bisherigen Teile, also vorhandene (get_item, skips) mit angeben; eine leere Liste spielt wieder alles. " +
-                "Zeiten in Sekunden der unveränderten Datei, wie bei listen_item. Überlappende Teile werden zusammengelegt, höchstens 100. Das Ergebnis mit listen_item und applySkips anhören.",
+                "Zeiten in Sekunden der unveränderten Datei, wie bei listen_item. Überlappende Teile werden zusammengelegt, ein Ende hinter dem Track auf dessen Länge gekürzt; höchstens 100 Teile. Das Ergebnis mit listen_item und applySkips anhören.",
             WRITE,
             listOf(
                 integer("itemId", "ID des Tracks", required = true),

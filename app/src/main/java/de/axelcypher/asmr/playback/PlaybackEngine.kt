@@ -16,7 +16,6 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.extractor.DefaultExtractorsFactory
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.SkipDto
 import de.axelcypher.asmr.data.api.AsmrClient
@@ -74,11 +73,11 @@ class PlaybackEngine(
 ) {
     private val scope: CoroutineScope = MainScope()
 
-    private val sourceFactory = DefaultMediaSourceFactory(
-        dataSourceFactory,
-        // Ohne Index (z.B. rohes AAC) wäre sonst kein Spulen und damit kein Überspringen möglich.
-        DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true),
-    ).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
+    private val sourceFactory = DefaultMediaSourceFactory(dataSourceFactory).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
+
+    /** Nur für beschnittene Tracks: genaues Spulen kann mehr Daten kosten. */
+    private val trimmedFactory =
+        DefaultMediaSourceFactory(dataSourceFactory, ExactSeekExtractors()).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
 
     val mainPlayer: ExoPlayer = buildPlayer(context, handleAudioFocus = true, TARGET_BUFFER_BYTES)
         .apply { setHandleAudioBecomingNoisy(true) }
@@ -518,7 +517,8 @@ class PlaybackEngine(
         hasError = playerError?.let { isRefused(it.errorCode) || !isRecoverable(it.errorCode) } == true,
     )
 
-    private fun ItemDto.toMediaSource(serverUrl: String) = sourceFactory.trimmed(toMediaItem(serverUrl), this)
+    private fun ItemDto.toMediaSource(serverUrl: String) =
+        toMediaItem(serverUrl).let { if (skips.isEmpty()) sourceFactory.createMediaSource(it) else trimmedFactory.trimmed(it, this) }
 
     private fun ItemDto.toMediaItem(serverUrl: String) = MediaItem.Builder()
         .setMediaId(id.toString())

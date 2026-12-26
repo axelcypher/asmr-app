@@ -81,7 +81,11 @@ class PlaybackEngineTest {
             dataSourceFactory = {
                 ByteArrayDataSource { uri ->
                     failures.poll()?.let { throw it }
-                    if (uri.path!!.contains("/$BROKEN/")) ByteArray(64) else SOUND
+                    when {
+                        uri.path!!.contains("/$BROKEN/") -> ByteArray(64)
+                        uri.path!!.contains("/$VARIABLE/") -> VARIABLE_SOUND
+                        else -> SOUND
+                    }
                 }
             },
             // Ohne Tonausgabe: die Position folgt dann genau der Testuhr.
@@ -383,6 +387,32 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun `mp3 mit variabler bitrate wird genau geschnitten`() {
+        engine.play(listOf(item(VARIABLE, SkipDto(0.0, 41.0), SkipDto(45.0, 200.0), SkipDto(204.0, 290.0))), 0)
+        until("läuft") { status()[0] == Playing }
+        assertEquals(18_000.0, engine.durationMs!!.toDouble(), 100.0)
+        until("zu Ende") { status()[0] == Ended }
+        assertEquals((41..44) + (200..203) + (290..299), heard[0].sorted())
+        // Auch nach dem Spulen mitten in einen Teil.
+        heard[0].clear()
+        engine.seekTo(6_500)
+        until("spielt wieder") { 203 in heard[0] }
+        assertEquals(emptyList<Int>(), heard[0].filter { it < 202 })
+    }
+
+    @Test
+    fun `xing-tabelle verschwindet, der rest bleibt`() {
+        val frame = ByteArray(300)
+        ByteBuffer.wrap(frame).put(byteArrayOf(-1, 0xFB.toByte(), 0x50, 0)).also { it.position(36) }
+            .put("Xing".toByteArray()).putInt(15).putInt(1000).putInt(2000).put(ByteArray(100) { 9 }).putInt(77).put("LAME3.100".toByteArray())
+        removeXingTable(frame, 0, frame.size)
+        val rest = ByteBuffer.wrap(frame).also { it.position(40) }
+        assertEquals(listOf(11, 1000, 2000, 77), List(4) { rest.getInt() })
+        assertEquals("LAME3.100", String(frame, 56, 9))
+        assertEquals(0, frame.drop(65).sum())
+    }
+
+    @Test
     fun `zu grosse laenge vom server stuerzt nicht ab`() {
         // Der letzte Teil beginnt erst hinter dem echten Ende der Datei.
         engine.play(listOf(item(1, SkipDto(5.0, 300.1)).copy(durationSeconds = 301.0), item(2, SkipDto(5.0, 350.0)).copy(durationSeconds = 400.0)), 0)
@@ -448,7 +478,9 @@ class PlaybackEngineTest {
         /** Lang genug, dass die schnell laufende Testuhr nicht mitten im Test ans Ende kommt. */
         const val SECONDS = 300
         const val BROKEN = 99L
+        const val VARIABLE = 98L
         val SOUND = sound()
+        val VARIABLE_SOUND = variableSound()
 
         /** Jeder Abtastwert ist die Nummer seiner Sekunde. */
         fun sound(): ByteArray {
@@ -460,6 +492,24 @@ class PlaybackEngineTest {
                 .apply { repeat(SECONDS * 8_000) { putShort((it / 8_000).toShort()) } }
                 .array()
         }
+
+        /**
+         * MP3 mit variabler Bitrate, abwechselnd 40 s laut und 40 s Pause, und einer Xing-Tabelle, die von
+         * gleichmäßiger Bitrate ausgeht. Jedes Frame (44,1 kHz, Stereo) enthält die Nummer seiner Sekunde.
+         */
+        fun variableSound(): ByteArray {
+            val frames = SECONDS * 44_100 / 1_152
+            val body = java.io.ByteArrayOutputStream()
+            repeat(frames) { frame ->
+                val second = frame * 1_152 / 44_100
+                val (rate, size) = if (second / 40 % 2 == 0) 0xB0 to 626 else 0x10 to 104
+                body.write(ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).put(byteArrayOf(-1, 0xFB.toByte(), rate.toByte(), 0)).putShort(second.toShort()).array())
+            }
+            val head = ByteBuffer.allocate(626).put(byteArrayOf(-1, 0xFB.toByte(), 0xB0.toByte(), 0)).also { it.position(36) }
+                .put("Xing".toByteArray()).putInt(7).putInt(frames).putInt(626 + body.size())
+                .put(ByteArray(100) { (it * 256 / 100).toByte() })
+            return head.array() + body.toByteArray()
+        }
     }
 }
 
@@ -470,7 +520,11 @@ private class ListeningRenderer(private val heard: MutableSet<Int>) : FakeRender
         val process = super.shouldProcessBuffer(bufferTimeUs, playbackPositionUs)
         if (process) {
             val data = ReflectionHelpers.getField<DecoderInputBuffer>(this, "buffer").data!!.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0 until data.position() step 2) heard += data.getShort(i).toInt()
+            if (data.get(0) == (-1).toByte() && data.get(1) == 0xFB.toByte()) {
+                heard += data.getShort(4).toInt()
+            } else {
+                for (i in 0 until data.position() step 2) heard += data.getShort(i).toInt()
+            }
         }
         return process
     }

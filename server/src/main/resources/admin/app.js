@@ -233,7 +233,15 @@ function renderShell() {
   page[2](main).catch((e) => clear(main, h('p', { class: 'muted' }, e.message)));
 }
 
-window.addEventListener('hashchange', () => { if (state.me) renderShell(); });
+// Zurück auf die alte Seite, wenn beim Verlassen doch noch gespeichert werden soll.
+let shownHash = location.hash;
+window.addEventListener('hashchange', () => {
+  if (location.hash === shownHash) return;
+  if (!mayLeaveEditor()) return history.replaceState(null, '', shownHash || '#/');
+  shownHash = location.hash;
+  if (state.me) renderShell();
+});
+window.addEventListener('beforeunload', (e) => { if (hasUnsavedSkips()) e.preventDefault(); });
 
 async function boot() {
   await finishSsoIfReturning();
@@ -294,7 +302,12 @@ function importForm(after) {
 const trackState = { q: '', tag: '', creator: '', sort: 'TITLE', page: 0, selected: new Set(), editing: null };
 
 /** Fragt nach, bevor noch nicht gespeicherte Schnitte verloren gehen. */
-const mayLeaveEditor = () => !trackState.editing || !trackState.unsavedSkips?.() || confirm('Die Schnitte dieses Tracks sind noch nicht gespeichert. Verwerfen?');
+const hasUnsavedSkips = () => !!trackState.unsavedSkips?.();
+function mayLeaveEditor() {
+  if (hasUnsavedSkips() && !confirm('Die Schnitte dieses Tracks sind noch nicht gespeichert. Verwerfen?')) return false;
+  trackState.unsavedSkips = null;
+  return true;
+}
 
 async function renderTracks(el) {
   const [tags, creators] = await Promise.all([api('/tags'), api('/creators')]);
@@ -355,13 +368,17 @@ async function renderTracks(el) {
   function renderBulk() {
     const ids = [...trackState.selected];
     if (!ids.length) return clear(bulkBox);
-    clear(bulkBox, bulkActions(ids, async () => { await loadTable(); if (trackState.editing) openEditor(trackState.editing); }));
+    clear(bulkBox, bulkActions(ids, async () => {
+      await loadTable();
+      // Der Editor zeigt sonst alte Trigger; offene Schnitte gehen aber vor.
+      if (trackState.editing && !hasUnsavedSkips()) openEditor(trackState.editing);
+    }));
   }
 
   async function openEditor(id) {
     trackState.editing = id;
     loadTable();
-    await trackEditor(panel, id, async () => { await loadTable(); }, () => { trackState.editing = null; clear(panel); loadTable(); });
+    await trackEditor(panel, id, async () => { await loadTable(); }, () => { trackState.editing = null; trackState.unsavedSkips = null; clear(panel); loadTable(); });
   }
 
   clear(el,
@@ -405,7 +422,16 @@ async function trackEditor(panel, id, onSaved, onClose) {
   const levels = { ...item.levels };
   const matrix = levelMatrix(levels);
   const audio = h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio` });
-  const skips = skipEditor(item, audio);
+  const saveAll = async () => {
+    if (await run(save, 'Gespeichert') === undefined) return;
+    trackState.unsavedSkips = null;
+    trackState.resume = { id, seconds: audio.currentTime };
+    await onSaved();
+    trackEditor(panel, id, onSaved, onClose);
+  };
+  const skips = skipEditor(item, audio, saveAll);
+  if (trackState.resume?.id === id) skips.goTo(trackState.resume.seconds);
+  trackState.resume = null;
   trackState.unsavedSkips = skips.changed;
 
   const save = async () => {
@@ -466,7 +492,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
     h('h3', {}, 'Trigger-Matrix'), matrix,
     /^https?:/i.test(item.sourceUrl || '') && h('p', { class: 'small' }, 'Quelle: ', h('a', { href: item.sourceUrl, target: '_blank', rel: 'noreferrer' }, item.sourceUrl)),
     h('div', { class: 'row' },
-      h('button', { class: 'primary', onclick: async () => { if (await run(save, 'Gespeichert') !== undefined) { await onSaved(); trackEditor(panel, id, onSaved, onClose); } } }, 'Speichern'),
+      h('button', { class: 'primary', onclick: saveAll }, 'Speichern'),
       h('span', { class: 'grow' }),
       h('button', {
         class: 'danger',
@@ -494,7 +520,7 @@ const parseTime = (text) => {
 const MAX_SKIPS = 100;
 
 /** Marker für Teile, die der Player überspringt; die Datei selbst bleibt, wie sie ist. Gespeichert wird mit dem Track. */
-function skipEditor(item, audio) {
+function skipEditor(item, audio, save) {
   // endSeconds null: Anfang gesetzt, das Ende fehlt noch. found: aus der Pausensuche und seitdem unverändert.
   let skips = item.skips.map((s) => ({ ...s }));
   const saved = JSON.stringify(item.skips.map((s) => [s.startSeconds, s.endSeconds]));
@@ -505,9 +531,10 @@ function skipEditor(item, audio) {
 
   const head = h('div', { class: 'skip-head' });
   const blocks = h('div');
-  const bar = h('div', { class: 'skip-bar', title: 'Klicken springt an diese Stelle' }, blocks, head);
+  const bar = h('div', { class: 'skip-bar', title: 'Klicken oder ziehen springt an diese Stelle' }, blocks, head);
   const position = h('span', { class: 'skip-now' });
-  const summary = h('span', { class: 'muted small' });
+  const summary = h('span', { class: 'muted small grow' });
+  const saveButton = h('button', { class: 'primary small', onclick: save }, 'Speichern');
   const list = h('div', { class: 'skip-list' });
   const removeAll = h('button', { class: 'plain small', onclick: () => { skips = []; draw(); } }, 'Alle entfernen');
   const hint = h('div', { class: 'skip-hint' },
@@ -526,10 +553,12 @@ function skipEditor(item, audio) {
     ownJump = false;
   });
 
-  bar.addEventListener('click', (e) => {
+  const point = (e) => {
     const box = bar.getBoundingClientRect();
     goTo(((e.clientX - box.left) / box.width) * length());
-  });
+  };
+  bar.addEventListener('pointerdown', (e) => { bar.setPointerCapture(e.pointerId); point(e); });
+  bar.addEventListener('pointermove', (e) => { if (bar.hasPointerCapture(e.pointerId)) point(e); });
   const moveHead = () => {
     head.style.left = `${length() ? Math.min(100, (audio.currentTime / length()) * 100) : 0}%`;
     position.textContent = formatTime(audio.currentTime);
@@ -549,12 +578,32 @@ function skipEditor(item, audio) {
     follow();
     if (!audio.paused && audio.isConnected) requestAnimationFrame(loop);
   };
-  audio.addEventListener('play', loop);
+  audio.addEventListener('play', () => {
+    // Am übersprungenen Ende angekommen: Play fängt wieder von vorne an.
+    const inside = preview.checked && skipAt(audio.currentTime);
+    if (inside && inside !== wanted && inside.endSeconds >= length() - 0.5) jump(0);
+    loop();
+  });
   audio.addEventListener('timeupdate', follow);
   audio.addEventListener('seeked', moveHead);
   audio.addEventListener('loadedmetadata', () => draw());
 
   const add = (startSeconds, endSeconds) => { skips.push({ startSeconds, endSeconds }); sort(); draw(); };
+  /** Ein Intro und ein Outro gibt es nur einmal: das vorhandene ändern statt ein zweites anzulegen. */
+  const cutStart = () => {
+    if (now() < 0.5) return toast('Erst an die Stelle springen, an der das Intro endet', true);
+    const intro = skips.find((s) => s.startSeconds < 0.5);
+    if (!intro) return add(0, now());
+    Object.assign(intro, { endSeconds: now(), found: false });
+    draw();
+  };
+  const cutEnd = () => {
+    if (now() > length() - 0.5) return toast('Erst an die Stelle springen, an der das Outro beginnt', true);
+    const outro = skips.find((s) => s.endSeconds > length() - 0.5);
+    if (!outro) return add(now(), length());
+    Object.assign(outro, { startSeconds: now(), found: false });
+    draw();
+  };
   const sort = () => skips.sort((a, b) => a.startSeconds - b.startSeconds);
 
   /*
@@ -564,7 +613,7 @@ function skipEditor(item, audio) {
   const rows = new Map();
   function rowFor(skip) {
     if (rows.has(skip)) return rows.get(skip);
-    const set = (key, seconds) => { skip[key] = seconds; skip.found = false; draw(); };
+    const set = (key, seconds) => { skip[key] = Math.min(seconds, length() || Infinity); skip.found = false; draw(); };
     const field = (key, label) => h('input', {
       type: 'text', class: 'time', 'aria-label': label, placeholder: 'Ende …',
       onchange: (e) => {
@@ -610,8 +659,9 @@ function skipEditor(item, audio) {
       class: 'skip-block',
       style: { left: `${(s.startSeconds / total) * 100}%`, width: `${((Math.min(s.endSeconds, total) - s.startSeconds) / total) * 100}%` },
     })));
-    summary.textContent = (skipped > 0 ? `Gespielt werden ${formatDuration(Math.max(0, total - skipped))} von ${formatDuration(total)}` : 'Der ganze Track wird gespielt')
+    summary.textContent = (skipped > 0 ? `Hörbar: ${formatDuration(Math.max(0, total - skipped))} von ${formatDuration(total)}` : 'Der ganze Track wird gespielt')
       + (changed() ? ' · nicht gespeichert' : '');
+    saveButton.hidden = !changed();
     for (const [skip, row] of rows) if (!skips.includes(skip)) { row.node.remove(); rows.delete(skip); }
     skips.forEach((skip, index) => {
       const row = rowFor(skip);
@@ -639,9 +689,13 @@ function skipEditor(item, audio) {
   const threshold = h('input', { type: 'text', class: 'number', value: '-45', 'aria-label': 'Schwelle in dB' });
   const search = h('button', {
     onclick: async () => {
+      const seconds = Number(minimum.value.trim().replace(',', '.'));
+      const db = -Math.abs(Number(threshold.value.trim().replace(/^[−–]/, '-').replace(',', '.')));
+      if (!(seconds >= 0.5 && seconds <= 3600)) return toast('Mindestlänge bitte zwischen 0,5 und 3600 Sekunden', true);
+      if (!(db >= -90 && db <= -10)) return toast('„leiser als“ bitte zwischen −90 und −10 dB', true);
       search.disabled = true;
       search.textContent = 'Sucht …';
-      const query = new URLSearchParams({ minSeconds: minimum.value.replace(',', '.'), thresholdDb: threshold.value.replace(',', '.') });
+      const query = new URLSearchParams({ minSeconds: seconds, thresholdDb: db });
       const found = await run(() => api(`/items/${item.id}/pauses?${query}`));
       search.disabled = false;
       search.textContent = 'Pausen suchen';
@@ -668,18 +722,20 @@ function skipEditor(item, audio) {
   draw();
   return {
     node: h('div', { class: 'skips' },
-      h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Beschneiden'), summary),
+      h('h3', {}, 'Beschneiden'),
+      h('div', { class: 'skip-state' }, summary, saveButton),
       bar,
-      h('div', { class: 'skip-steps' }, step(-5), step(-1), position, step(1), step(5)),
-      h('div', { class: 'row' },
-        h('button', { title: 'Vom Anfang bis zur aktuellen Stelle überspringen', onclick: () => add(0, now()) }, 'Anfang bis hier'),
+      h('div', { class: 'skip-steps' }, step(-30), step(-5), step(-1), position, step(1), step(5), step(30)),
+      h('div', { class: 'skip-actions' },
+        h('button', { title: 'Vom Anfang bis zur aktuellen Stelle überspringen', onclick: cutStart }, 'Anfang bis hier'),
         h('button', { title: 'Neuer Teil ab der aktuellen Stelle; das Ende danach setzen', onclick: () => add(now(), null) }, 'Teil ab hier'),
-        h('button', { title: 'Ab der aktuellen Stelle bis zum Ende überspringen', onclick: () => add(now(), length()) }, 'Ab hier bis Ende')),
+        h('button', { title: 'Ab der aktuellen Stelle bis zum Ende überspringen', onclick: cutEnd }, 'Ab hier bis Ende')),
       hint,
       list,
       h('label', { class: 'check small' }, preview, 'Beim Anhören schon überspringen'),
-      h('div', { class: 'row small' }, search, 'ab', minimum, 's, leiser als', threshold, 'dB')),
+      h('div', { class: 'row small' }, search, h('label', { class: 'check' }, 'ab', minimum, 's'), h('label', { class: 'check' }, 'leiser als', threshold, 'dB'))),
     changed,
+    goTo,
     /** Teile fürs Speichern; wirft, solange einer unvollständig ist. */
     value: () => {
       if (skips.some((s) => s.endSeconds == null)) throw new Error('Bei einem Teil zum Überspringen fehlt das Ende');
