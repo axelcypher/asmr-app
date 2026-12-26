@@ -925,6 +925,8 @@ async function renderCurated(el, selectedId) {
       editor.el,
       h('p', { class: 'muted small' }, 'Gilt für die Playlist. Tracks aus gesperrten Ordnern fehlen darin für alle, die den Ordner nicht sehen dürfen.'),
       h('button', { class: 'primary', onclick: async () => { if (await run(save, 'Gespeichert') !== undefined) renderCurated(el, p.id); } }, 'Speichern')));
+    // Auf dem Handy steht der Bereich unter der Liste.
+    panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
   const rows = playlists.map((p) => {
     const row = h('tr', { class: 'clickable', onclick: () => select(p, row) },

@@ -58,7 +58,7 @@ internal fun UserRecord.isAllowed(ruleGroups: List<String>, ruleUserIds: List<Lo
     id in ruleUserIds || ruleGroups.any { group -> groups.any { it.equals(group, ignoreCase = true) } }
 
 internal fun encodeGroups(groups: List<String>) =
-    ApiJson.encodeToString(STRINGS, groups.map(String::trim).filter(String::isNotEmpty).distinct())
+    ApiJson.encodeToString(STRINGS, groups.map(String::trim).filter(String::isNotEmpty).distinctBy(String::lowercase))
 
 internal fun encodeUserIds(ids: List<Long>) = ApiJson.encodeToString(LONGS, ids.distinct())
 internal fun decodeGroups(json: String) = ApiJson.decodeFromString(STRINGS, json)

@@ -201,7 +201,7 @@ fun AccessDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(restricted, groups.toList(), userIds.toList()) }) { Text("Speichern") } },
+        confirmButton = { TextButton(onClick = { onSave(restricted, (groups + newGroup.trim()).filter(String::isNotEmpty).distinctBy(String::lowercase), userIds.toList()) }) { Text("Speichern") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )
 }
