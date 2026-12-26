@@ -84,14 +84,26 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
         "-max_pixels", MAX_IMAGE_PIXELS.toString(), "-format_whitelist", "webp_pipe", "-i", file.toString(), "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1",
     )
 
-    /** Nach `-ss` zählt ffmpeg die Zeit ab [startSeconds] neu. */
+    /**
+     * Nach `-ss` zählt ffmpeg die Zeit ab [startSeconds] neu.
+     * Zusammengesetzt statt mit `aselect` ausgelassen: das verwirft in ffmpeg 8 bei Ton nichts mehr.
+     */
     private fun without(skips: List<SkipDto>, startSeconds: Double): Array<String> {
         val ahead = skips.filter { it.endSeconds > startSeconds }
         if (ahead.isEmpty()) return emptyArray()
-        val skipped = ahead.joinToString("+") {
-            "between(t,${plain((it.startSeconds - startSeconds).coerceAtLeast(0.0))},${plain(it.endSeconds - startSeconds)})"
+        val starts = listOf(0.0) + ahead.map { it.endSeconds - startSeconds }
+        val ends = ahead.map { it.startSeconds - startSeconds }
+        val parts = starts.mapIndexedNotNull { i, start ->
+            val end = ends.getOrNull(i)
+            when {
+                end == null -> "atrim=start=${plain(start)}"
+                end > start -> "atrim=start=${plain(start)}:end=${plain(end)}"
+                else -> null
+            }
         }
-        return arrayOf("-af", "aselect='not($skipped)',asetpts=N/SR/TB")
+        val split = parts.indices.joinToString("", "asplit=${parts.size}", ";") { "[i$it]" }
+        val trimmed = parts.withIndex().joinToString("") { (i, trim) -> "[i$i]$trim,asetpts=PTS-STARTPTS[o$i];" }
+        return arrayOf("-af", split + trimmed + parts.indices.joinToString("") { "[o$it]" } + "concat=n=${parts.size}:v=0:a=1")
     }
 
     /** Double.toString liefert für kleine Werte 1.0E-4, das ffmpeg nicht versteht. */
