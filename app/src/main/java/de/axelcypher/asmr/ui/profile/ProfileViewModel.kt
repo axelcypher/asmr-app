@@ -2,10 +2,15 @@ package de.axelcypher.asmr.ui.profile
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import de.axelcypher.asmr.api.ApiJson
+import de.axelcypher.asmr.api.ErrorDto
+import de.axelcypher.asmr.api.SourceAccountDto
+import de.axelcypher.asmr.api.SourceProvider
 import de.axelcypher.asmr.api.UserDto
 import de.axelcypher.asmr.data.api.AsmrClient
 import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +23,8 @@ data class ProfileUiState(
     val me: UserDto? = null,
     /** Nur für Admins gefüllt. */
     val users: List<UserDto> = emptyList(),
+    /** Nur für Admins gefüllt; leer auch bei einem Server, der noch keine Anmeldungen kennt. */
+    val sources: List<SourceAccountDto> = emptyList(),
     val isBusy: Boolean = false,
 )
 
@@ -29,13 +36,26 @@ class ProfileViewModel(private val client: AsmrClient) : ViewModel() {
     private val messageChannel = Channel<String>(Channel.BUFFERED)
     val messages = messageChannel.receiveAsFlow()
 
-    init {
-        refresh()
-    }
-
+    /** Bei jedem Öffnen des Profils: eine Anmeldung kann inzwischen abgelaufen oder dazugekommen sein. */
     fun refresh() = run(success = null) {
         val me = client.me()
         _state.update { it.copy(me = me, users = if (me.isAdmin) client.users() else emptyList()) }
+        if (me.isAdmin) loadSources()
+    }
+
+    private suspend fun loadSources() {
+        val sources = try {
+            client.sources()
+        } catch (e: ClientRequestException) {
+            if (e.response.status != HttpStatusCode.NotFound) throw e
+            emptyList()
+        }
+        _state.update { it.copy(sources = sources) }
+    }
+
+    fun disconnectSource(provider: SourceProvider) = run(success = "${provider.label} getrennt") {
+        client.disconnectSource(provider)
+        loadSources()
     }
 
     fun changePassword(current: String?, new: String, onDone: () -> Unit) = run(success = "Passwort geändert") {
@@ -73,9 +93,7 @@ class ProfileViewModel(private val client: AsmrClient) : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ClientRequestException) {
-                // Der Server liefert {"error": "..."} mit einer lesbaren Meldung.
-                val text = e.response.bodyAsText()
-                messageChannel.send(text.substringAfter("\"error\":\"", "").substringBefore('"').ifEmpty { "Fehler ${e.response.status.value}" })
+                messageChannel.send(serverMessage(e))
             } catch (e: Exception) {
                 messageChannel.send(e.message ?: "Fehlgeschlagen")
             } finally {
@@ -84,3 +102,7 @@ class ProfileViewModel(private val client: AsmrClient) : ViewModel() {
         }
     }
 }
+
+/** Der Server liefert {"error": "..."} mit einer lesbaren Meldung. */
+internal suspend fun serverMessage(e: ClientRequestException): String =
+    runCatching { ApiJson.decodeFromString<ErrorDto>(e.response.bodyAsText()).error }.getOrNull() ?: "Fehler ${e.response.status.value}"

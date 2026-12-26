@@ -41,6 +41,10 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      # Die Import-Tests erzeugen und zerlegen echte Clips.
+      - name: ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
+
       # Kein Image aus einem Commit mit roten Tests.
       - name: Tests und Distribution
         run: ./gradlew :server:test :server:installDist

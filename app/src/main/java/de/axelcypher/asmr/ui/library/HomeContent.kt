@@ -108,18 +108,16 @@ fun HomeContent(home: HomeDto?, context: CardContext, callbacks: HomeCallbacks, 
             ) { index -> callbacks.onPlay(home.favorites, index) }
         }
 
-        val (curated, playlists) = home.playlists.partition { it.isCurated }
-        if (curated.isNotEmpty()) {
-            item { SectionTitle("Kuratiert") { callbacks.onSeeAll(Detail.Curated) } }
-            item { PlaylistRow(curated, context, callbacks) }
-        }
-
         item { SectionTitle("Playlists") { callbacks.onSeeAll(Detail.Playlists) } }
         item {
-            if (playlists.isEmpty()) {
+            if (home.playlists.isEmpty()) {
                 EmptyHint("Track-Menü → \"Zu Playlist hinzufügen\" legt die erste Playlist an.")
             } else {
-                PlaylistRow(playlists, context, callbacks)
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(home.playlists, key = { it.id }) { playlist ->
+                        PlaylistCard(playlist, context, Modifier.width(150.dp)) { callbacks.onPlaylist(playlist) }
+                    }
+                }
             }
         }
 
@@ -152,15 +150,6 @@ fun HomeContent(home: HomeDto?, context: CardContext, callbacks: HomeCallbacks, 
             }
         }
         item { footer() }
-    }
-}
-
-@Composable
-private fun PlaylistRow(playlists: List<PlaylistDto>, context: CardContext, callbacks: HomeCallbacks) {
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(playlists, key = { it.id }) { playlist ->
-            PlaylistCard(playlist, context, Modifier.width(150.dp)) { callbacks.onPlaylist(playlist) }
-        }
     }
 }
 
@@ -256,6 +245,7 @@ fun PlaylistCard(playlist: PlaylistDto, context: CardContext, modifier: Modifier
                 .matchParentSize()
                 .background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.65f))),
         )
+        if (playlist.isCurated) CuratedBadge(Modifier.align(Alignment.TopStart))
         Badge("${playlist.itemCount}", Modifier.align(Alignment.TopEnd))
         Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)

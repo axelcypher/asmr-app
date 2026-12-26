@@ -112,3 +112,11 @@ dialog::backdrop { background: #000a; }
   table.users tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); }
   table.users td { display: block; border: 0; padding: 3px 0; }
 }
+
+.import-list td { overflow-wrap: anywhere; }
+@media (max-width: 800px) {
+  .import-list thead { display: none; }
+  .import-list table, .import-list tbody, .import-list tr, .import-list td { display: block; }
+  .import-list tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .import-list td { border: 0; padding: 2px 0; }
+}

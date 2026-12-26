@@ -28,11 +28,11 @@ data class PlaylistRecord(
  */
 class PlaylistStore(private val db: Database, private val now: () -> Long = System::currentTimeMillis) {
 
-    /** Eigene und geteilte Playlists anderer, soweit [user] sie sehen darf. */
+    /** Eigene und geteilte Playlists anderer, soweit [user] sie sehen darf; gemischt nach Name. */
     suspend fun visibleTo(user: UserRecord): List<PlaylistRecord> = db.tx {
         query(
-            "$SELECT WHERE p.owner_id = ? OR p.shared = 1 ORDER BY p.owner_id <> ?, p.name COLLATE NOCASE",
-            user.id, user.id,
+            "$SELECT WHERE p.owner_id = ? OR p.shared = 1 ORDER BY p.name COLLATE NOCASE, p.id",
+            user.id,
         ) { it.toRecord() }
     }.filter { it.isVisibleTo(user) }
 

@@ -15,12 +15,19 @@ import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.UserRecord
 import de.axelcypher.asmr.server.db.UserStore
+import de.axelcypher.asmr.server.db.SourceAccountStore
+import de.axelcypher.asmr.server.imports.GalleryDlDownloader
 import de.axelcypher.asmr.server.imports.ImportWorker
+import de.axelcypher.asmr.server.imports.SourceDownloader
 import de.axelcypher.asmr.server.imports.YtDlpAvatarFetcher
 import de.axelcypher.asmr.server.imports.YtDlpDownloader
 import de.axelcypher.asmr.server.library.FfmpegProbe
 import de.axelcypher.asmr.server.library.LibraryScanner
 import de.axelcypher.asmr.server.routes.LinkStore
+import de.axelcypher.asmr.server.sources.HttpSessionCheck
+import de.axelcypher.asmr.server.sources.SecretBox
+import de.axelcypher.asmr.server.sources.SourceAccounts
+import de.axelcypher.asmr.server.sources.sessionCheckDefaults
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
@@ -68,13 +75,20 @@ fun main() {
         items, config.mediaDir, coverDir, FfmpegProbe(), libraryLock,
         folderOwners = listOf(folderAccess, categories, ambientFolders),
     )
+    val sources = SourceAccounts(
+        SourceAccountStore(db),
+        SecretBox.fromFile(config.dataDir.resolve("source-accounts.key")),
+        HttpSessionCheck(HttpClient(CIO) { sessionCheckDefaults() }),
+    )
+    val ytDlp = YtDlpDownloader(config.ytDlp)
     val worker = ImportWorker(
         imports = imports,
         items = items,
-        downloader = YtDlpDownloader(config.ytDlp),
+        downloader = SourceDownloader(GalleryDlDownloader(config.galleryDl, sources, ytDlp), ytDlp),
         tempDir = config.dataDir.resolve("tmp").createDirectories(),
         mediaDir = config.mediaDir,
         libraryLock = libraryLock,
+        refuse = { job -> sources.refusal(job.url, imports.requestedByAdmin(job.id)) },
     )
     val agent = config.agentKey?.let { key ->
         val user = runBlocking { agentUser(users, config.agentUser, log) }
@@ -98,6 +112,7 @@ fun main() {
         triggers = TriggerCatalogStore(db),
         creators = CreatorStore(db),
         worker = worker,
+        sources = sources,
         sso = sso,
         scanner = scanner,
         avatarFetcher = YtDlpAvatarFetcher(config.ytDlp, config.dataDir.resolve("tmp")),

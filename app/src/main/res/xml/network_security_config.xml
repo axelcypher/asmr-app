@@ -7,4 +7,12 @@
             <certificates src="user" />
         </trust-anchors>
     </base-config>
+    <!-- Hier meldet man sich mit Passwort an: nur TLS mit den Zertifikaten des Systems. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">patreon.com</domain>
+        <domain includeSubdomains="true">fansly.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>

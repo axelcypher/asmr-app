@@ -227,7 +227,7 @@ class LibraryViewModel(
             is Detail.Category -> setDetailItems(client.itemsWhere("category" to detail.category.id.toString()))
             Detail.Favorites -> setDetailItems(client.itemsWhere("favorites" to "true"))
             Detail.Ambient -> setDetailItems(client.itemsWhere("ambient" to "true"))
-            Detail.Playlists, Detail.Curated -> _state.update { it.copy(playlists = client.playlists()) }
+            Detail.Playlists -> _state.update { it.copy(playlists = client.playlists()) }
             is Detail.Playlist -> {
                 val playlist = client.playlist(detail.id)
                 _state.update { it.copy(detailItems = playlist.items, detailPlaylist = playlist.playlist) }
@@ -435,6 +435,9 @@ class LibraryViewModel(
                 finished.filter { it.status == ImportStatus.FAILED }.forEach {
                     messageChannel.send("Import fehlgeschlagen: ${it.error ?: it.url}")
                 }
+                finished.filter { it.status == ImportStatus.DONE }.mapNotNull { it.error }.forEach {
+                    messageChannel.send("Import fertig. $it")
+                }
                 if (_state.value.runningImports == 0) break
                 delay(IMPORT_POLL_MS)
             }
@@ -510,7 +513,6 @@ sealed interface Detail {
     data object Favorites : Detail
     data object Ambient : Detail
     data object Playlists : Detail
-    data object Curated : Detail
 }
 
 enum class LengthFilter(val label: String, val minSeconds: Int?, val maxSeconds: Int?) {

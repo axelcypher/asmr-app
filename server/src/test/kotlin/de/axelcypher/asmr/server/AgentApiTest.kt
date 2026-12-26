@@ -17,6 +17,7 @@ import de.axelcypher.asmr.server.db.TriggerCatalogStore
 import de.axelcypher.asmr.server.db.UserStore
 import de.axelcypher.asmr.server.imports.Download
 import de.axelcypher.asmr.server.imports.Downloader
+import de.axelcypher.asmr.server.imports.Downloads
 import de.axelcypher.asmr.server.imports.SourceInfo
 import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.library.FfmpegExtractor
@@ -161,6 +162,7 @@ class AgentApiTest {
             users = users, items = items, imports = imports, folderAccess = folderAccess, categories = categories,
             ambientFolders = ambientFolders, playlists = PlaylistStore(db), triggers = TriggerCatalogStore(db),
             creators = CreatorStore(db),
+            sources = testSources(db),
             worker = ImportWorker(imports, items, Downloader { _, _ -> error("kein Download") }, root.resolve("tmp"), media, lock),
             sso = null, scanner = scanner, avatarFetcher = { _, _ -> }, mediaDir = media,
             coverDir = root.resolve("covers"), avatarDir = root.resolve("avatars"),
@@ -566,7 +568,7 @@ class AgentApiTest {
         api.call("update_item", """{"itemId":$id,"title":"MEIN"}""")
         val download = Downloader { _, dir ->
             val info = SourceInfo("abc123", "youtube", "Rain", "Chan", 5.0, null, emptyList(), "https://example.com/a")
-            Download(dir.resolve("a.m4a").also { it.writeText("neu") }, null, info)
+            Downloads(listOf(Download(dir.resolve("a.m4a").also { it.writeText("neu") }, null, info)))
         }
         val job = imports.create("https://example.com/a", users.byUsername("agent")!!.id)
         ImportWorker(imports, items, download, root.resolve("tmp"), media, Mutex()).process(job.id)

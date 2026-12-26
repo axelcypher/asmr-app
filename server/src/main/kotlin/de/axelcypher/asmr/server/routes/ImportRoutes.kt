@@ -32,6 +32,7 @@ fun Route.importRoutes(services: Services) = route("/imports") {
         if (parsed == null || parsed.protocol !in setOf(URLProtocol.HTTP, URLProtocol.HTTPS) || parsed.host.isEmpty()) {
             throw ApiException(HttpStatusCode.BadRequest, "Bitte eine http(s)-URL angeben")
         }
+        services.sources.refusal(url, call.currentUser().isAdmin)?.let { throw ApiException(HttpStatusCode.Forbidden, it) }
         val job = services.imports.create(url, call.currentUser().id)
         services.worker.enqueue(job.id)
         call.respond(HttpStatusCode.Accepted, job)

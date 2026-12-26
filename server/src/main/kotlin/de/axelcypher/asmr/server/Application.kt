@@ -31,6 +31,8 @@ import de.axelcypher.asmr.server.routes.linkRoutes
 import de.axelcypher.asmr.server.routes.authRoutes
 import de.axelcypher.asmr.server.routes.importRoutes
 import de.axelcypher.asmr.server.routes.itemRoutes
+import de.axelcypher.asmr.server.routes.sourceRoutes
+import de.axelcypher.asmr.server.sources.SourceAccounts
 import de.axelcypher.asmr.server.routes.homeRoutes
 import de.axelcypher.asmr.server.routes.triggerRoutes
 import de.axelcypher.asmr.server.routes.libraryRoutes
@@ -83,6 +85,7 @@ class Services(
     val triggers: TriggerCatalogStore,
     val creators: CreatorStore,
     val worker: ImportWorker,
+    val sources: SourceAccounts,
     val sso: SsoService?,
     val scanner: LibraryScanner,
     val avatarFetcher: AvatarFetcher,
@@ -221,6 +224,7 @@ fun Application.asmrModule(services: Services) {
                 homeRoutes(services)
                 triggerRoutes(services)
                 importRoutes(services)
+                sourceRoutes(services)
                 agentMediaRoutes(services)
             }
         }

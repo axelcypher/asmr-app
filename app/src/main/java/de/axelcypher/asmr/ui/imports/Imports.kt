@@ -39,7 +39,7 @@ fun ImportDialog(initialUrl: String, onImport: (String) -> Unit, onDismiss: () -
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Der Server lädt das Audio per yt-dlp (YouTube und viele andere Seiten).",
+                    "Der Server lädt das Audio von YouTube und vielen anderen Seiten. Abo-Inhalte von Patreon und Fansly gehen, wenn sie unter Profil verbunden sind.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
@@ -76,7 +76,7 @@ fun ImportsSheet(imports: List<ImportJobDto>, onDismiss: () -> Unit) {
                             when (job.status) {
                                 ImportStatus.QUEUED -> "Wartet"
                                 ImportStatus.RUNNING -> "Lädt herunter …"
-                                ImportStatus.DONE -> "Fertig"
+                                ImportStatus.DONE -> job.error?.let { "Fertig. $it" } ?: "Fertig"
                                 ImportStatus.FAILED -> "Fehler: ${job.error.orEmpty()}"
                             },
                             style = MaterialTheme.typography.bodySmall,

@@ -17,6 +17,10 @@ class ImportStore(private val db: Database, private val now: () -> Long = System
     suspend fun get(id: Long): ImportJobDto? =
         db.tx { queryOne("SELECT * FROM import_jobs WHERE id = ?", id) { it.toJob() } }
 
+    suspend fun requestedByAdmin(id: Long): Boolean = db.tx {
+        queryOne("SELECT u.is_admin FROM import_jobs j JOIN users u ON u.id = j.requested_by WHERE j.id = ?", id) { it.getInt(1) != 0 } ?: false
+    }
+
     suspend fun recent(limit: Int = 50): List<ImportJobDto> =
         db.tx { query("SELECT * FROM import_jobs ORDER BY id DESC LIMIT ?", limit) { it.toJob() } }
 

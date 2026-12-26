@@ -27,6 +27,7 @@ import de.axelcypher.asmr.server.db.FolderAccessStore
 import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.UserStore
+import de.axelcypher.asmr.server.db.queryOne
 import de.axelcypher.asmr.server.db.update
 import de.axelcypher.asmr.server.imports.Downloader
 import de.axelcypher.asmr.server.imports.ImportWorker
@@ -119,6 +120,7 @@ class LibraryApiTest {
             playlists = playlists,
             triggers = TriggerCatalogStore(db),
             creators = creators,
+            sources = testSources(db),
             worker = ImportWorker(imports, items, Downloader { _, _ -> error("kein Download") }, root.resolve("tmp"), media, lock),
             sso = null,
             scanner = scanner,
@@ -408,7 +410,7 @@ class LibraryApiTest {
             old.tx {
                 update("DROP TABLE playlist_access")
                 update("ALTER TABLE users DROP COLUMN is_curator")
-                update("PRAGMA user_version = 10")
+                update("PRAGMA user_version = ${queryOne("PRAGMA user_version") { it.getInt(1) }!! - 1}")
             }
         }.close()
         val upgraded = Database.open(url)

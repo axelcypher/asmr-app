@@ -26,6 +26,7 @@ import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.UserStore
 import de.axelcypher.asmr.server.imports.Download
 import de.axelcypher.asmr.server.imports.Downloader
+import de.axelcypher.asmr.server.imports.Downloads
 import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.imports.SourceInfo
 import de.axelcypher.asmr.server.library.LibraryScanner
@@ -86,7 +87,7 @@ class ServerTest {
         downloads++
         val audio = dir.resolve("media.opus").also { it.writeBytes(AUDIO) }
         val cover = dir.resolve("media.jpg").also { it.writeText("jpg") }
-        Download(
+        val clip = Download(
             audio, cover,
             SourceInfo(
                 id = "vid${url.substringAfterLast('=')}",
@@ -99,6 +100,7 @@ class ServerTest {
                 webpageUrl = url,
             ),
         )
+        Downloads(listOf(clip))
     }
     private val libraryLock = Mutex()
     private val worker = ImportWorker(imports, items, fakeDownloader, root.resolve("tmp"), mediaDir, libraryLock)
@@ -121,6 +123,7 @@ class ServerTest {
             playlists = playlists,
             triggers = TriggerCatalogStore(db),
             creators = creators,
+            sources = testSources(db),
             worker = worker,
             sso = sso,
             scanner = scanner,
