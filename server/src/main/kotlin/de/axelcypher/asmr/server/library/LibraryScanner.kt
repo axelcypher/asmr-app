@@ -28,6 +28,7 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
@@ -77,6 +78,9 @@ class LibraryScanner(
 
     /** Steigt mit jeder Änderung an einem Bild; die App hängt den Wert an Bild-URLs, um ihren Cache zu umgehen. */
     val imageVersion: Long get() = imageStamp.get()
+
+    /** Zuletzt gesehenes Änderungsdatum je Cover: von Hand ersetzte Bilder behalten ihren Pfad. */
+    private val coverTimes = ConcurrentHashMap<String, Long>()
 
     fun imagesChanged() {
         imageStamp.updateAndGet { maxOf(it + 1, System.currentTimeMillis()) }
@@ -156,6 +160,7 @@ class LibraryScanner(
             if (gone.size != 1 || candidates.size != 1) continue
             val target = candidates.single()
             withContext(Dispatchers.IO) { items.setPaths(gone.single().first, relativePath(target), findCover(target)) }
+            imagesChanged()
             renames += gone.single().second to relativePath(target)
         }
         if (renames.isNotEmpty()) followRenamedFolders(renames, present)
@@ -242,6 +247,8 @@ class LibraryScanner(
     suspend fun setOwnCover(id: Long, jpeg: ByteArray?) = libraryLock.withLock {
         val audio = mediaDir.resolve(items.record(id)?.audioPath ?: throw LibraryException("Nicht gefunden"))
         val name = audio.nameWithoutExtension
+        // Auf dem NAS umbenannt oder NAS nicht da: das Bild fände seinen Track nicht wieder.
+        if (!withContext(Dispatchers.IO) { audio.isRegularFile() }) throw LibraryException("Die Datei liegt nicht mehr dort, bitte erst scannen")
         if (hasTwin(audio)) throw LibraryException("Eine zweite Datei heißt auch $name und würde das Bild mitbenutzen")
         if (name.lowercase() in FOLDER_COVER_NAMES) throw LibraryException("Ein Bild namens $name gilt für den ganzen Ordner")
         withContext(Dispatchers.IO) {
@@ -476,6 +483,11 @@ class LibraryScanner(
             items.setCover(record.id, cover)
             imagesChanged()
             changed = true
+        }
+        if (cover != null && !cover.startsWith(DATA_COVER_PREFIX)) {
+            val time = withContext(Dispatchers.IO) { mediaDir.resolve(cover).toFile().lastModified() }
+            val seen = coverTimes.put(cover, time)
+            if (seen != null && seen != time) imagesChanged()
         }
         if (sidecar != null) {
             val title = sidecar.title?.takeIf { it != record.title }

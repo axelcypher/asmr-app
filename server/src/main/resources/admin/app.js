@@ -328,7 +328,7 @@ async function renderTracks(el) {
           type: 'checkbox', checked: trackState.selected.has(item.id),
           onchange: (e) => { e.target.checked ? trackState.selected.add(item.id) : trackState.selected.delete(item.id); renderBulk(); },
         })),
-        h('td', {}, item.hasCover ? h('img', { class: 'thumb', src: `/api/items/${item.id}/cover`, loading: 'lazy' }) : h('div', { class: 'thumb' })),
+        h('td', {}, item.hasCover ? h('img', { class: 'thumb', src: `/api/items/${item.id}/cover?v=${trackState.coverVersion || 0}`, loading: 'lazy' }) : h('div', { class: 'thumb' })),
         h('td', {}, h('div', { class: 'title' }, item.title)),
         h('td', {}, item.creator || ''),
         h('td', { class: 'muted' }, formatDuration(item.durationSeconds)),
@@ -414,6 +414,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
   const cover = h('input', { type: 'file', accept: 'image/*' });
   // Nur das Bild neu laden: offene Änderungen in den Feldern sollen nicht verloren gehen.
   const coverChanged = async () => {
+    trackState.coverVersion = Date.now();
     const changed = await api(`/items/${id}`);
     const image = panel.querySelector('img.cover');
     if (image) { image.hidden = !changed.hasCover; image.src = changed.hasCover ? `/api/items/${id}/cover?t=${Date.now()}` : ''; }

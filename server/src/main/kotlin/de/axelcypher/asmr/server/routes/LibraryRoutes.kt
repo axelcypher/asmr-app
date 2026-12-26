@@ -26,7 +26,10 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import de.axelcypher.asmr.server.library.MAX_IMAGE_PIXELS
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
@@ -218,11 +221,14 @@ internal suspend fun saveImage(services: Services, fileName: String, bytes: Byte
 }
 
 /** Liest JPEG, PNG, GIF, BMP oder WebP und liefert ein JPEG mit höchstens [maxSize] Pixeln Kantenlänge. */
-internal suspend fun toJpeg(services: Services, bytes: ByteArray, maxSize: Int): ByteArray = withContext(Dispatchers.IO) {
+internal suspend fun toJpeg(services: Services, bytes: ByteArray, maxSize: Int): ByteArray =
+    imageSlots.withPermit { withContext(Dispatchers.IO) { convert(services, bytes, maxSize) } }
+
+private suspend fun convert(services: Services, bytes: ByteArray, maxSize: Int): ByteArray {
     // Java kennt kein WebP, viele Webseiten liefern aber nur das.
     val isWebp = bytes.size > 12 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(bytes, 8, 4, Charsets.ISO_8859_1) == "WEBP"
     val readable = if (isWebp) webpToPng(services, bytes) else bytes
-    val image = readable?.let(::readImage) ?: throw ApiException(HttpStatusCode.BadRequest, "Kein lesbares Bild (JPEG, PNG oder WebP)")
+    val image = readable?.let(::readImage) ?: throw ApiException(HttpStatusCode.BadRequest, "Kein lesbares Bild (JPEG, PNG oder WebP, höchstens 50 Megapixel)")
     val scale = minOf(1.0, maxSize.toDouble() / maxOf(image.width, image.height))
     val width = (image.width * scale).toInt().coerceAtLeast(1)
     val height = (image.height * scale).toInt().coerceAtLeast(1)
@@ -233,7 +239,7 @@ internal suspend fun toJpeg(services: Services, bytes: ByteArray, maxSize: Int):
         drawImage(image, 0, 0, width, height, java.awt.Color.BLACK, null)
         dispose()
     }
-    ByteArrayOutputStream().also { ImageIO.write(rgb, "jpg", it) }.toByteArray()
+    return ByteArrayOutputStream().also { ImageIO.write(rgb, "jpg", it) }.toByteArray()
 }
 
 private suspend fun webpToPng(services: Services, bytes: ByteArray): ByteArray? {
@@ -246,7 +252,7 @@ private suspend fun webpToPng(services: Services, bytes: ByteArray): ByteArray? 
     }
 }
 
-/** null, wenn es kein Bild ist; prüft die Maße vor dem Entpacken, weil kleine Dateien riesige Bilder enthalten können. */
+/** null, wenn es kein Bild ist; prüft die Maße vor dem Entpacken. */
 private fun readImage(bytes: ByteArray): BufferedImage? = ImageIO.createImageInputStream(ByteArrayInputStream(bytes)).use { stream ->
     val reader = ImageIO.getImageReaders(stream).asSequence().firstOrNull() ?: return null
     try {
@@ -259,7 +265,8 @@ private fun readImage(bytes: ByteArray): BufferedImage? = ImageIO.createImageInp
     }
 }
 
-private const val MAX_IMAGE_PIXELS = 50_000_000L
+/** Ein entpacktes Bild kann 200 MB belegen. */
+private val imageSlots = Semaphore(2)
 private const val AVATAR_SIZE = 512
 
 internal fun cleanFolder(path: String) =

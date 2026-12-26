@@ -413,8 +413,8 @@ class AgentApiTest {
         api.call("set_item_cover", """{"itemId":$id,"imageUrl":"https://bilder.example/a.png"}""")
         val stored = media.resolve("Gibi/regen.jpg").readBytes()
         assertTrue("Kein lesbares Bild" in api.fails("set_item_cover", """{"itemId":$id,"imageBase64":"eHh4"}"""))
-        assertTrue("genau eines" in api.fails("set_item_cover", """{"itemId":$id}"""))
-        assertTrue("genau eines" in api.fails("set_item_cover", """{"itemId":$id,"imageBase64":"eHh4","atSeconds":1}"""))
+        assertTrue("Genau eines" in api.fails("set_item_cover", """{"itemId":$id}"""))
+        assertTrue("Genau eines" in api.fails("set_item_cover", """{"itemId":$id,"imageBase64":"eHh4","atSeconds":1}"""))
         assertTrue("Kein Bild" in api.fails("set_item_cover", """{"itemId":$id,"atSeconds":1}"""))
         assertContentEquals(stored, media.resolve("Gibi/regen.jpg").readBytes())
 
@@ -427,6 +427,18 @@ class AgentApiTest {
         assertTrue("zweite Datei" in api.fails("set_item_cover", """{"itemId":$twin,"imageUrl":"https://bilder.example/a.png"}"""))
         val cover = api.scanned("B/cover.mp3")
         assertTrue("ganzen Ordner" in api.fails("set_item_cover", """{"itemId":$cover,"imageUrl":"https://bilder.example/a.png"}"""))
+
+        // Von Hand auf dem NAS geändert: ersetztes Bild, umbenannte Datei.
+        api.scanner.scan()
+        val seen = imageVersion()
+        api.scanner.scan()
+        assertEquals(seen, imageVersion())
+        media.resolve("film.jpg").toFile().setLastModified(1_000_000)
+        api.scanner.scan()
+        assertTrue(imageVersion() > seen)
+        val renamed = api.scanned("C/alt.mp3")
+        Files.move(media.resolve("C/alt.mp3"), media.resolve("C/neu.mp3"))
+        assertTrue("erst scannen" in api.fails("set_item_cover", """{"itemId":$renamed,"imageUrl":"https://bilder.example/a.png"}"""))
 
         val guest = users.createSession(users.create("gast", "zehn-zeichen-lang", isAdmin = false).id)
         listOf("""{"itemId":$video,"atSeconds":1}""", """{"itemId":$video,"imageUrl":"https://bilder.example/a.png"}""").forEach {
@@ -697,6 +709,9 @@ class AgentApiTest {
                 api.call("set_item_cover", """{"itemId":$id,"imageBase64":"${Base64.getEncoder().encodeToString(webp.readBytes())}"}""")
                 val cover = javax.imageio.ImageIO.read(media.resolve(items.record(id)!!.coverPath!!).toFile())
                 assertEquals(1280 to 720, cover.width to cover.height)
+                assertTrue(ffmpeg("-f", "lavfi", "-i", "color=size=8000x8000", "-frames:v", "1", webp.toString()))
+                val huge = """{"itemId":$id,"imageBase64":"${Base64.getEncoder().encodeToString(webp.readBytes())}"}"""
+                assertTrue("Megapixel" in api.fails("set_item_cover", huge))
             }
             val fake = Base64.getEncoder().encodeToString("kein Ton".toByteArray())
             assertTrue("Keine lesbare" in api.fails("upload_clip", """{"fileName":"x.mp3","dataBase64":"$fake"}"""))

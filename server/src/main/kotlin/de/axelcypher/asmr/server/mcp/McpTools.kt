@@ -273,10 +273,7 @@ class McpTools(private val services: Services) {
             meta = IMAGE_META,
         ) { a, caller ->
             val path = "/items/${a.requireLong("itemId")}"
-            if (listOf("imageUrl", "imageBase64", "image", "atSeconds").count { a.raw(it) != null } != 1) {
-                throw ToolException("genau eines angeben: imageUrl, imageBase64, image oder atSeconds")
-            }
-            val image = a.double("atSeconds")?.let { get(caller, "$path/frame", "at" to it).bodyAsBytes() } ?: a.image(caller)
+            val image = a.image(caller, "atSeconds") ?: get(caller, "$path/frame", "at" to a.double("atSeconds")!!).bodyAsBytes()
             json(send(caller, HttpMethod.Put, "$path/cover", image))
         },
         Tool(
@@ -754,10 +751,15 @@ class McpTools(private val services: Services) {
         chatFile("image", "Bild aus dem Chat statt imageUrl"),
     )
 
-    private suspend fun Arguments.image(caller: Caller): ByteArray {
+    private suspend fun Arguments.image(caller: Caller): ByteArray = image(caller, other = null)!!
+
+    /** null, wenn das Bild stattdessen aus dem Parameter [other] kommt. */
+    private suspend fun Arguments.image(caller: Caller, other: String?): ByteArray? {
         requireAdmin(caller)
+        val sources = listOfNotNull("imageUrl", "imageBase64", "image", other)
+        if (sources.count { raw(it) != null } != 1) throw ToolException("Genau eines angeben: ${sources.joinToString()}")
         string("imageUrl")?.let { return services.chatFiles.fetch(it, MAX_IMAGE_BYTES) }
-        return fileBytes(this, "imageBase64", "image", MAX_IMAGE_BYTES) ?: throw ToolException("imageUrl, imageBase64 oder image angeben")
+        return fileBytes(this, "imageBase64", "image", MAX_IMAGE_BYTES)
     }
 
     private suspend fun fileBytes(arguments: Arguments, base64Name: String, fileName: String, maxBytes: Long): ByteArray? {
