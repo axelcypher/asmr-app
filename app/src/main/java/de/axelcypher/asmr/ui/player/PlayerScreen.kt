@@ -41,13 +41,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
@@ -71,6 +73,8 @@ fun PlayerScreen(
     onFavorite: (ItemDto) -> Unit,
     /** Sound für eine Zusatzspur aussuchen (Platz 0 ist Spur 2). */
     onPickLayer: (Int) -> Unit,
+    tracksOpen: Boolean,
+    onTracksOpen: (Boolean) -> Unit,
 ) {
     val player by engine.player.collectAsStateWithLifecycle()
     val timer by engine.sleepTimer.collectAsStateWithLifecycle()
@@ -90,7 +94,9 @@ fun PlayerScreen(
     }
 
     val item = player.current
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+    var barHeight by remember { mutableStateOf(0.dp) }
+    val density = LocalDensity.current
+    Column(Modifier.fillMaxSize().scrimAbove(barHeight, tracksOpen && item != null).statusBarsPadding()) {
         val landscape = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
         val closeButton: @Composable (Modifier) -> Unit = { modifier ->
             IconButton(onClick = onClose, modifier = modifier) { Icon(AppIcons.ArrowDown, contentDescription = "Zur Bibliothek") }
@@ -111,65 +117,72 @@ fun PlayerScreen(
                     Cover(
                         item?.let(coverUrl),
                         AppIcons.Headphones,
-                        Modifier.align(Alignment.CenterVertically).size(min(this@BoxWithConstraints.maxHeight - 16.dp, 420.dp)),
+                        Modifier.align(Alignment.CenterVertically).size(min(this@BoxWithConstraints.maxHeight - 32.dp, 420.dp)),
                         RoundedCornerShape(16.dp),
                     )
-                    ControlsColumn(this@BoxWithConstraints.maxHeight, Modifier.weight(1f), controls)
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(min = this@BoxWithConstraints.maxHeight)
+                            .padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) { controls() }
                 }
             } else {
-                // Das Cover nimmt, was übrig bleibt; nur auf sehr niedrigen Fenstern wird gescrollt.
-                val coverSize = min(maxWidth - 48.dp, maxHeight - CONTROLS_HEIGHT).coerceIn(120.dp, 420.dp)
-                ControlsColumn(maxHeight, Modifier.padding(horizontal = 24.dp)) {
-                    Cover(item?.let(coverUrl), AppIcons.Headphones, Modifier.size(coverSize), RoundedCornerShape(16.dp))
-                    controls()
-                }
+                CoverAboveControls(
+                    cover = { Cover(item?.let(coverUrl), AppIcons.Headphones, Modifier, RoundedCornerShape(16.dp)) },
+                    controls = {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) { controls() }
+                    },
+                )
             }
         }
 
-        if (item != null) TracksBar(engine, player, coverUrl, onPickLayer)
+        if (item != null) {
+            TracksBar(
+                engine, player, coverUrl, onPickLayer, tracksOpen, onTracksOpen, barHeight,
+                Modifier.onSizeChanged { barHeight = with(density) { it.height.toDp() } },
+            )
+        } else {
+            Spacer(Modifier.navigationBarsPadding())
+        }
     }
 
     if (showTimerSheet) SleepTimerSheet(engine, onDismiss = { showTimerSheet = false })
     if (blackScreen) BlackScreen(onExit = { blackScreen = false })
 }
 
-/** Verteilt den Inhalt über die Höhe, mit Mindestabstand; was nicht passt, wird gescrollt. */
+/**
+ * Die Steuerung bekommt zuerst ihren Platz (auch bei großer Schrift), das Cover den Rest; bleibt fast
+ * nichts übrig, fällt es weg. Erst wenn selbst das nicht reicht, scrollt die Steuerung.
+ */
 @Composable
-private fun ControlsColumn(minHeight: Dp, modifier: Modifier, content: @Composable () -> Unit) {
-    Column(
-        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = minHeight),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = SpreadWithGap,
-    ) { content() }
-}
-
-/** Wie [Arrangement.SpaceEvenly], aber nie enger als [spacing]. */
-private object SpreadWithGap : Arrangement.Vertical {
-    override val spacing = 8.dp
-    override fun Density.arrange(totalSize: Int, sizes: IntArray, outPositions: IntArray) {
-        val gap = (totalSize - sizes.sum()) / (sizes.size + 1)
-        var y = gap
-        sizes.forEachIndexed { index, size ->
-            outPositions[index] = y
-            y += size + gap
-        }
-        // Zu wenig Platz: Compose hat spacing schon in die Höhe eingerechnet, also oben anfangen.
-        if (gap < spacing.roundToPx()) {
-            var tight = 0
-            sizes.forEachIndexed { index, size ->
-                outPositions[index] = tight
-                tight += size + spacing.roundToPx()
+private fun CoverAboveControls(cover: @Composable () -> Unit, controls: @Composable () -> Unit) {
+    Layout(contents = listOf(cover, controls), modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp)) { (coverPart, controlPart), space ->
+        val gap = 16.dp.roundToPx()
+        val width = space.maxWidth
+        val below = controlPart.first().measure(Constraints(minWidth = width, maxWidth = width, maxHeight = space.maxHeight))
+        val side = minOf(width, space.maxHeight - below.height - 2 * gap, 420.dp.roundToPx())
+        val above = if (side >= 88.dp.roundToPx()) coverPart.first().measure(Constraints.fixed(side, side)) else null
+        val rest = space.maxHeight - below.height - (above?.height ?: 0)
+        layout(width, space.maxHeight) {
+            if (above == null) {
+                below.place(0, rest / 2)
+            } else {
+                above.place((width - side) / 2, rest / 3)
+                below.place(0, space.maxHeight - below.height - rest / 3)
             }
         }
     }
 }
 
-/** Platz für alles außer dem Cover: Titel, Trigger, Regler, Steuerung und Modi samt Abständen. */
-private val CONTROLS_HEIGHT = 380.dp
-
 @Composable
 private fun TitleRow(item: ItemDto, onCreator: (String) -> Unit, onFavorite: (ItemDto) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             item.creator?.let { creator ->
@@ -306,35 +319,42 @@ private fun ModeButton(icon: ImageVector, label: String, active: Boolean, modifi
 
 /** Unten fest: zeigt, was gerade läuft, und öffnet das Flyout mit allen Spuren. */
 @Composable
-private fun TracksBar(engine: PlaybackEngine, player: PlayerState, coverUrl: (ItemDto) -> String?, onPick: (Int) -> Unit) {
+private fun TracksBar(
+    engine: PlaybackEngine,
+    player: PlayerState,
+    coverUrl: (ItemDto) -> String?,
+    onPick: (Int) -> Unit,
+    open: Boolean,
+    onOpen: (Boolean) -> Unit,
+    height: Dp,
+    modifier: Modifier,
+) {
     val layers by engine.layers.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf(false) }
     val count = playingCount(player, layers)
     val color = if (count > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    Column(modifier.background(MaterialTheme.colorScheme.surfaceContainer).navigationBarsPadding()) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable(onClickLabel = "Spuren anzeigen") { open = true }
+                .clickable(onClickLabel = "Spuren anzeigen") { onOpen(!open) }
                 .padding(horizontal = 24.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(AppIcons.Layers, contentDescription = null, tint = color)
             Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
                 Text(playingLabel(count), style = MaterialTheme.typography.bodyLarge, color = color)
-                val extra = layers.filterNotNull().filter { it.enabled }.joinToString(" · ") { it.item.title }
+                val extra = layers.filterNotNull().filter { it.enabled }.joinToString(" · ", prefix = "+ ") { it.item.title }
                 Text(
-                    extra.ifEmpty { "Weitere Spur dazulegen" },
+                    if (extra == "+ ") "Weitere Spur dazulegen" else extra,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Icon(AppIcons.ArrowUp, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(if (open) AppIcons.ArrowDown else AppIcons.ArrowUp, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (open) TracksFlyout(engine, coverUrl, onPick, onDismiss = { open = false })
+        if (open) TracksFlyout(engine, coverUrl, height, onPick, onDismiss = { onOpen(false) }, showTitle = false)
     }
 }
 

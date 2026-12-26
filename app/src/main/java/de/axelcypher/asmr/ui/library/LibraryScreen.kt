@@ -52,7 +52,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -75,6 +77,7 @@ import de.axelcypher.asmr.ui.player.LayerPickerSheet
 import de.axelcypher.asmr.ui.player.NowPlayingBar
 import de.axelcypher.asmr.ui.player.PlayerScreen
 import de.axelcypher.asmr.ui.player.Tab
+import de.axelcypher.asmr.ui.player.scrimAbove
 import de.axelcypher.asmr.ui.profile.ProfileScreen
 import de.axelcypher.asmr.ui.profile.ProfileViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -120,6 +123,7 @@ fun LibraryScreen(
     var tab by rememberSaveable { mutableStateOf(Tab.Library) }
     var folderView by rememberSaveable { mutableStateOf(false) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var tracksOpen by remember { mutableStateOf(false) }
     var showDownloads by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<LibraryDialog?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -151,7 +155,7 @@ fun LibraryScreen(
     }
     fun setLayer(slot: Int, item: ItemDto) {
         engine.setLayer(slot, item)
-        val waits = if (engine.player.value.isPlaying) "" else " (startet mit dem nächsten Titel)"
+        val waits = if (engine.wantsToPlay) "" else " (startet, sobald etwas läuft)"
         viewModel.showMessage("Spur ${trackNumber(slot)}: ${item.title}$waits")
     }
     // Heruntergeladene Cover zuerst, damit sie auch ohne Server da sind.
@@ -197,8 +201,10 @@ fun LibraryScreen(
             onCreator = { dialog = LibraryDialog.Creator(it) },
             onFavorite = ::toggleFavorite,
             onPickLayer = pickLayer,
+            tracksOpen = tracksOpen,
+            onTracksOpen = { tracksOpen = it },
         )
-        LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onClose = { dialog = null; sharedUrl.value = null })
+        LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onLayerPicked = { tracksOpen = true }, onClose = { dialog = null; sharedUrl.value = null })
         return
     }
 
@@ -212,7 +218,10 @@ fun LibraryScreen(
         }
     }
 
+    var barHeight by remember { mutableStateOf(0.dp) }
+    val density = LocalDensity.current
     Scaffold(
+        modifier = Modifier.scrimAbove(barHeight, tracksOpen),
         topBar = {
             if (tab == Tab.Library && !showDownloads) {
                 TopAppBar(
@@ -267,6 +276,10 @@ fun LibraryScreen(
                 },
                 onOpenPlayer = { showPlayer = true },
                 onPickLayer = pickLayer,
+                tracksOpen = tracksOpen,
+                onTracksOpen = { tracksOpen = it },
+                height = barHeight,
+                modifier = Modifier.onSizeChanged { barHeight = with(density) { it.height.toDp() } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -376,7 +389,7 @@ fun LibraryScreen(
         )
     }
 
-    LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onClose = {
+    LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onLayerPicked = { tracksOpen = true }, onClose = {
         dialog = null
         sharedUrl.value = null
     })
@@ -429,6 +442,7 @@ private fun LibraryDialogs(
     shared: String?,
     engine: PlaybackEngine,
     coverUrl: (ItemDto) -> String?,
+    onLayerPicked: () -> Unit,
     onClose: () -> Unit,
 ) {
     when (dialog) {
@@ -518,10 +532,14 @@ private fun LibraryDialogs(
         is LibraryDialog.PickLayer -> LayerPickerSheet(
             slot = dialog.slot,
             load = viewModel::layerSounds,
+            trackOf = { item ->
+                engine.layers.value.indexOfFirst { it?.item?.id == item.id }.takeIf { it >= 0 }?.let(::trackNumber)
+            },
             coverUrl = coverUrl,
             onPick = {
                 engine.setLayer(dialog.slot, it)
                 onClose()
+                onLayerPicked()
             },
             onDismiss = onClose,
         )

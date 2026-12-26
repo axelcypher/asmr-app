@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -27,25 +29,32 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -72,63 +81,81 @@ fun playingLabel(count: Int) = when (count) {
     else -> "$count Spuren laufen"
 }
 
-/** Was das Flyout auslösen kann; das Auswählen eines Sounds übernimmt der umgebende Bildschirm. */
+/** Was das Flyout auslösen kann. */
 class TrackActions(
+    val onMainVolume: (Float) -> Unit,
+    val onMainVolumeDone: () -> Unit,
     val onToggle: (Int) -> Unit,
     val onVolume: (Int, Float) -> Unit,
     val onVolumeDone: (Int) -> Unit,
     val onRemove: (Int) -> Unit,
+    val onRestore: (Int, LayerState) -> Unit,
     val onPick: (Int) -> Unit,
 )
 
 /**
- * Flyout über dem Knopf, in dem es aufgerufen wird: alle Spuren mit Zustand und, bei den Zusatzspuren,
- * Schalter und Lautstärke.
+ * Flyout, das bündig aus der unteren Leiste wächst: alle Spuren mit Zustand, Lautstärke und Schalter.
+ * Muss direkt in der Leiste aufgerufen werden, sie ist der Anker; [barHeight] hält den Platz frei.
+ * Das Aussuchen eines Sounds übernimmt der umgebende Bildschirm.
  */
 @Composable
-fun TracksFlyout(engine: PlaybackEngine, coverUrl: (ItemDto) -> String?, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
+fun TracksFlyout(
+    engine: PlaybackEngine,
+    coverUrl: (ItemDto) -> String?,
+    barHeight: Dp,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit,
+    showTitle: Boolean = true,
+) {
     val player by engine.player.collectAsStateWithLifecycle()
     val layers by engine.layers.collectAsStateWithLifecycle()
     val actions = remember(engine, onPick, onDismiss) {
         TrackActions(
+            onMainVolume = engine::setMainVolume,
+            onMainVolumeDone = engine::saveMainVolume,
             onToggle = engine::toggleLayer,
             onVolume = engine::setLayerVolume,
             onVolumeDone = engine::saveLayerVolume,
             onRemove = engine::clearLayer,
+            onRestore = { slot, layer ->
+                engine.setLayer(slot, layer.item, layer.volume)
+                if (!layer.enabled) engine.toggleLayer(slot)
+            },
             onPick = {
                 onDismiss()
                 onPick(it)
             },
         )
     }
-    val gap = with(LocalDensity.current) { 16.dp.roundToPx() }
-    Popup(
-        popupPositionProvider = remember(gap) { AboveAnchor(gap) },
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
-    ) {
+    val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - barHeight).coerceAtLeast(160.dp)
+    Popup(popupPositionProvider = AboveAnchor, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
         Surface(
-            Modifier.padding(horizontal = 8.dp).widthIn(max = 440.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 12.dp,
+            Modifier.fillMaxWidth().heightIn(max = maxHeight),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
-            TracksPanel(player, layers, coverUrl, actions)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                TracksPanel(player, layers, coverUrl, actions, showTitle, Modifier.weight(1f, fill = false).widthIn(max = 600.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            }
         }
     }
 }
 
-/** Mittig im Fenster, direkt über dem Knopf; passt es dort nicht, so weit oben wie möglich. */
-private class AboveAnchor(private val gap: Int) : PopupPositionProvider {
+/** Direkt über der Leiste. */
+private object AboveAnchor : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
-    ) = IntOffset(
-        x = ((windowSize.width - popupContentSize.width) / 2).coerceAtLeast(0),
-        y = (anchorBounds.top - gap - popupContentSize.height).coerceAtLeast(0),
-    )
+    ) = IntOffset(x = anchorBounds.left, y = (anchorBounds.top - popupContentSize.height).coerceAtLeast(0))
+}
+
+/** Dunkelt alles über der unteren Leiste ab, solange das Flyout offen ist. */
+fun Modifier.scrimAbove(barHeight: Dp, visible: Boolean) = drawWithContent {
+    drawContent()
+    if (visible) drawRect(Color.Black.copy(alpha = 0.5f), size = Size(size.width, size.height - barHeight.toPx()))
 }
 
 @Composable
@@ -137,57 +164,96 @@ fun TracksPanel(
     layers: List<LayerState?>,
     coverUrl: (ItemDto) -> String?,
     actions: TrackActions,
+    showTitle: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
-        Text(playingLabel(playingCount(player, layers)), style = MaterialTheme.typography.titleMedium)
-
-        TrackRow(1, player.current, player.status, coverUrl, Modifier.padding(vertical = 12.dp))
-
+    // Eben entfernte Spuren, solange das Flyout offen ist: für "Rückgängig".
+    val removed = remember { mutableStateMapOf<Int, LayerState>() }
+    Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp)) {
+        if (showTitle) {
+            Text(
+                playingLabel(playingCount(player, layers)),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+        }
+        Column(Modifier.padding(top = 8.dp, bottom = 4.dp)) {
+            TrackRow(1, player.current, player.status, coverUrl)
+            VolumeRow(1, player.volume, active = true, onChange = actions.onMainVolume, onDone = actions.onMainVolumeDone)
+        }
         layers.forEachIndexed { slot, layer ->
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             if (layer == null) {
-                EmptyTrackRow(trackNumber(slot), onClick = { actions.onPick(slot) })
+                val undo = removed[slot]?.let { old -> { actions.onRestore(slot, old) } }
+                EmptyTrackRow(trackNumber(slot), onClick = { actions.onPick(slot) }, onUndo = undo)
             } else {
-                LayerRow(slot, layer, coverUrl, actions)
+                LayerRow(slot, layer, coverUrl, actions, onRemove = {
+                    removed[slot] = layer
+                    actions.onRemove(slot)
+                })
             }
         }
     }
 }
 
 @Composable
-private fun LayerRow(slot: Int, layer: LayerState, coverUrl: (ItemDto) -> String?, actions: TrackActions) {
+private fun LayerRow(
+    slot: Int,
+    layer: LayerState,
+    coverUrl: (ItemDto) -> String?,
+    actions: TrackActions,
+    onRemove: () -> Unit,
+) {
     val number = trackNumber(slot)
-    Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
-        TrackRow(number, layer.item, layer.status, coverUrl) {
+    Column(Modifier.padding(top = 8.dp, bottom = 4.dp)) {
+        TrackRow(number, layer.item, layer.status, coverUrl, onClick = { actions.onPick(slot) }) {
             Switch(
                 checked = layer.enabled,
                 onCheckedChange = { actions.onToggle(slot) },
                 modifier = Modifier.semantics { contentDescription = "Spur $number an oder aus" },
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SlimSlider(
-                value = layer.volume,
-                onValueChange = { actions.onVolume(slot, it) },
-                onValueChangeFinished = { actions.onVolumeDone(slot) },
-                active = layer.enabled,
-                modifier = Modifier.weight(1f).semantics { contentDescription = "Lautstärke Spur $number" },
-            )
-            Text(
-                "${(layer.volume * 100).roundToInt()} %",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 12.dp).widthIn(min = 40.dp),
-            )
+        VolumeRow(
+            number, layer.volume, active = layer.enabled,
+            onChange = { actions.onVolume(slot, it) },
+            onDone = { actions.onVolumeDone(slot) },
+        ) {
             IconButton(onClick = { actions.onPick(slot) }) {
                 Icon(AppIcons.Swap, "Sound für Spur $number wechseln", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = { actions.onRemove(slot) }) {
+            IconButton(onClick = onRemove) {
                 Icon(AppIcons.Close, "Spur $number entfernen", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+@Composable
+private fun VolumeRow(
+    number: Int,
+    volume: Float,
+    active: Boolean,
+    onChange: (Float) -> Unit,
+    onDone: () -> Unit,
+    trailing: @Composable () -> Unit = {},
+) {
+    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        SlimSlider(
+            value = volume,
+            onValueChange = onChange,
+            onValueChangeFinished = onDone,
+            active = active,
+            modifier = Modifier.weight(1f).semantics { contentDescription = "Lautstärke Spur $number" },
+        )
+        Text(
+            "${(volume * 100).roundToInt()} %",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            textAlign = TextAlign.End,
+            modifier = Modifier.padding(start = 12.dp).widthIn(min = 40.dp),
+        )
+        trailing()
     }
 }
 
@@ -198,32 +264,35 @@ private fun TrackRow(
     item: ItemDto?,
     status: TrackStatus,
     coverUrl: (ItemDto) -> String?,
-    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     val playing = item != null && status == TrackStatus.Playing
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TrackNumber(number, playing)
-        Cover(item?.let(coverUrl), AppIcons.Music, Modifier.size(44.dp), RoundedCornerShape(8.dp))
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(
-                item?.title ?: "Nichts ausgewählt",
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (playing) PlayingBars()
+    val tap = if (onClick == null) Modifier else Modifier.clickable(onClickLabel = "Sound wechseln", onClick = onClick)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).then(tap), verticalAlignment = Alignment.CenterVertically) {
+            TrackNumber(number, playing)
+            Cover(item?.let(coverUrl), AppIcons.Music, Modifier.size(44.dp), RoundedCornerShape(8.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(
-                    if (item == null) "Spur $number" else status.label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = when {
-                        playing -> MaterialTheme.colorScheme.primary
-                        status == TrackStatus.Error -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    item?.title ?: "Nichts ausgewählt",
+                    style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (playing) PlayingBars()
+                    Text(
+                        if (item == null) "Spur $number" else status.label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            playing -> MaterialTheme.colorScheme.primary
+                            status == TrackStatus.Error -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                    )
+                }
             }
         }
         trailing()
@@ -231,12 +300,12 @@ private fun TrackRow(
 }
 
 @Composable
-private fun EmptyTrackRow(number: Int, onClick: () -> Unit) {
+private fun EmptyTrackRow(number: Int, onClick: () -> Unit, onUndo: (() -> Unit)?) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clickable(onClickLabel = "Sound für Spur $number aussuchen", onClick = onClick)
             .heightIn(min = 60.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -245,11 +314,14 @@ private fun EmptyTrackRow(number: Int, onClick: () -> Unit) {
             Icon(AppIcons.Add, null, tint = MaterialTheme.colorScheme.primary)
         }
         Text(
-            "Spur $number hinzufügen",
+            if (onUndo == null) "Spur $number hinzufügen" else "Leer",
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 12.dp),
+            color = if (onUndo == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
         )
+        if (onUndo != null) TextButton(onClick = onUndo) { Text("Rückgängig") }
     }
 }
 
@@ -297,11 +369,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBar(color: Colo
 /** Kompakter Knopf in der Leiste: Symbol und Zahl der laufenden Spuren. */
 @Composable
 fun TracksIconButton(count: Int, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = playingLabel(count) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val color = if (count > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            Icon(AppIcons.Layers, "Spuren", tint = color)
-            Text("$count", style = MaterialTheme.typography.labelLarge, color = color, modifier = Modifier.padding(start = 2.dp))
-        }
+    val color = if (count > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .clickable(onClickLabel = "Spuren anzeigen", role = Role.Button, onClick = onClick)
+            .semantics { stateDescription = playingLabel(count) }
+            .height(48.dp)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(AppIcons.Layers, "Spuren", tint = color)
+        Text("$count", style = MaterialTheme.typography.titleSmall, color = color, modifier = Modifier.padding(start = 6.dp))
     }
 }

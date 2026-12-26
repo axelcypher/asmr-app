@@ -47,7 +47,9 @@ import kotlinx.coroutines.delay
 @Composable
 fun LayerPickerSheet(
     slot: Int,
-    load: suspend (query: String) -> List<ItemDto>,
+    load: suspend (query: String) -> LayerSounds,
+    /** Nummer der Zusatzspur, auf der ein Sound schon liegt. */
+    trackOf: (ItemDto) -> Int?,
     coverUrl: (ItemDto) -> String?,
     onPick: (ItemDto) -> Unit,
     onDismiss: () -> Unit,
@@ -56,23 +58,25 @@ fun LayerPickerSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        LayerPicker(slot, load, coverUrl, onPick, Modifier.fillMaxHeight(0.85f).navigationBarsPadding().imePadding())
+        LayerPicker(slot, load, trackOf, coverUrl, onPick, Modifier.fillMaxHeight(0.85f).navigationBarsPadding().imePadding())
     }
 }
 
 @Composable
 fun LayerPicker(
     slot: Int,
-    load: suspend (query: String) -> List<ItemDto>,
+    load: suspend (query: String) -> LayerSounds,
+    /** Nummer der Zusatzspur, auf der ein Sound schon liegt. */
+    trackOf: (ItemDto) -> Int?,
     coverUrl: (ItemDto) -> String?,
     onPick: (ItemDto) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by remember { mutableStateOf("") }
-    var items by remember { mutableStateOf<List<ItemDto>?>(null) }
+    var sounds by remember { mutableStateOf<LayerSounds?>(null) }
     LaunchedEffect(query) {
         if (query.isNotEmpty()) delay(SEARCH_DEBOUNCE_MS)
-        items = load(query.trim())
+        sounds = load(query.trim())
     }
 
     Column(modifier.fillMaxWidth()) {
@@ -93,25 +97,33 @@ fun LayerPicker(
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
         )
-        val shown = items
+        val shown = sounds?.items
+        if (sounds?.offline == true) {
+            Text(
+                "Server nicht erreichbar, nur Heruntergeladenes",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+        }
         when {
             shown == null -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
             shown.isEmpty() -> Text(
-                if (query.isBlank()) "Noch keine Ambiente-Sounds. Such oben nach einem beliebigen Track." else "Nichts gefunden.",
+                if (query.isBlank() && sounds?.offline != true) "Noch keine Ambiente-Sounds. Such oben nach einem beliebigen Track." else "Nichts gefunden.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
             )
             else -> LazyColumn(Modifier.fillMaxWidth()) {
-                items(shown, key = { it.id }) { item -> SoundRow(item, coverUrl(item), onClick = { onPick(item) }) }
+                items(shown, key = { it.id }) { item -> SoundRow(item, coverUrl(item), trackOf(item), onClick = { onPick(item) }) }
             }
         }
     }
 }
 
 @Composable
-private fun SoundRow(item: ItemDto, coverUrl: String?, onClick: () -> Unit) {
+private fun SoundRow(item: ItemDto, coverUrl: String?, track: Int?, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -130,7 +142,13 @@ private fun SoundRow(item: ItemDto, coverUrl: String?, onClick: () -> Unit) {
                 )
             }
         }
+        if (track != null) {
+            Text("Auf Spur $track", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
     }
 }
+
+/** Auswahl für eine Zusatzspur; [offline]: der Server fehlt, es sind nur die Downloads. */
+data class LayerSounds(val items: List<ItemDto>, val offline: Boolean = false)
 
 private const val SEARCH_DEBOUNCE_MS = 300L

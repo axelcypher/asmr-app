@@ -117,6 +117,7 @@ Resource Sync auf `vm-docker-01`. Dafür braucht das Repo das Secret `GITOPS_DEP
 
 - Zwei beliebige Items der Bibliothek laufen im Loop unter der Hauptspur, je mit Schalter und eigener
   Lautstärke; sie folgen Play/Pause und werden vom Sleep-Timer mit ausgeblendet
+- Auch die Hauptspur hat einen eigenen Lautstärkeregler, zum Abmischen
 - Knopf „Spuren“ unten (Leiste und Player) öffnet ein Flyout, das zeigt, welche Spuren gerade laufen;
   dort lassen sich Spuren hinzufügen, wechseln und entfernen
 - Alternativ: Track lange antippen → „Als Spur 2/3 dazulegen“, oder eine Ambiente-Kachel antippen

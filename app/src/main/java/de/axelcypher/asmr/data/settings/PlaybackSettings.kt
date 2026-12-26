@@ -27,6 +27,8 @@ class PlaybackSettings(private val dataStore: DataStore<Preferences>) {
         }
     }
 
+    val mainVolume: Flow<Float> = dataStore.data.map { it[MAIN_VOLUME] ?: 1f }
+
     val fadeMinutes: Flow<Int> = dataStore.data.map { it[FADE_MINUTES] ?: DEFAULT_FADE_MINUTES }
 
     val updateChannel: Flow<UpdateChannel> = dataStore.data.map { prefs ->
@@ -42,6 +44,10 @@ class PlaybackSettings(private val dataStore: DataStore<Preferences>) {
 
     suspend fun clearLayer(slot: Int) {
         dataStore.edit { it.remove(LAYER_KEYS[slot].item) }
+    }
+
+    suspend fun saveMainVolume(volume: Float) {
+        dataStore.edit { it[MAIN_VOLUME] = volume }
     }
 
     suspend fun setFadeMinutes(minutes: Int) {
@@ -62,6 +68,7 @@ class PlaybackSettings(private val dataStore: DataStore<Preferences>) {
 
         // Spur 2 behält die Schlüssel aus der Zeit mit nur einer Ambient-Spur.
         val LAYER_KEYS = listOf("ambient", "layer3").map(::LayerKeys)
+        val MAIN_VOLUME = floatPreferencesKey("main_volume")
         val FADE_MINUTES = intPreferencesKey("fade_minutes")
         val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
     }

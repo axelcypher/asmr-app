@@ -20,6 +20,7 @@ import de.axelcypher.asmr.data.settings.PlaybackSettings
 import de.axelcypher.asmr.data.settings.SessionStore
 import de.axelcypher.asmr.data.settings.UpdateChannel
 import de.axelcypher.asmr.playback.OfflineStore
+import de.axelcypher.asmr.ui.player.LayerSounds
 import de.axelcypher.asmr.update.AppUpdate
 import de.axelcypher.asmr.update.AppUpdater
 import io.ktor.client.plugins.ClientRequestException
@@ -271,17 +272,18 @@ class LibraryViewModel(
     fun clearSearch() = updateSearch { SearchFilters() }
 
     /** Sounds für eine Zusatzspur: ohne Suchtext alles Ambiente, sonst die Bibliothek; offline die Downloads. */
-    suspend fun layerSounds(query: String): List<ItemDto> = try {
-        if (query.isEmpty()) {
+    suspend fun layerSounds(query: String): LayerSounds = try {
+        val items = if (query.isEmpty()) {
             val categories = client.home().ambientCategories.flatMap { client.itemsWhere("category" to it.id.toString()) }
             (categories + client.itemsWhere("ambient" to "true")).distinctBy { it.id }.sortedBy { it.title.lowercase() }
         } else {
             client.search(query, emptyList(), null, favoritesOnly = false, null, null, ItemSort.TITLE)
         }
+        LayerSounds(items)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        offlineStore.items.value.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }
+        LayerSounds(offlineStore.items.value.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }, offline = true)
     }
 
     fun loadTags() = action(null) { _state.update { it.copy(availableTags = client.tags()) } }

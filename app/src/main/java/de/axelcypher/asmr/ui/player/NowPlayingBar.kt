@@ -2,7 +2,6 @@ package de.axelcypher.asmr.ui.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,14 +17,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.axelcypher.asmr.api.ItemDto
@@ -48,16 +45,23 @@ fun NowPlayingBar(
     onTab: (Tab) -> Unit,
     onOpenPlayer: () -> Unit,
     onPickLayer: (Int) -> Unit,
+    /** Flyout mit allen Spuren; der Zustand liegt außen, damit es nach dem Aussuchen wieder aufgeht. */
+    tracksOpen: Boolean,
+    onTracksOpen: (Boolean) -> Unit,
+    /** Eigene Höhe, wie zuletzt gemessen. */
+    height: Dp,
+    modifier: Modifier = Modifier,
 ) {
     val player by engine.player.collectAsStateWithLifecycle()
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .navigationBarsPadding(),
     ) {
         player.current?.let { item ->
-            MiniPlayer(engine, player, item, coverUrl, onOpenPlayer, onPickLayer)
+            MiniPlayer(engine, player, item, coverUrl, onOpenPlayer, onTracks = { onTracksOpen(!tracksOpen) })
+            if (tracksOpen) TracksFlyout(engine, coverUrl, height, onPickLayer, onDismiss = { onTracksOpen(false) })
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         }
         Row(Modifier.fillMaxWidth().height(60.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -74,11 +78,10 @@ private fun MiniPlayer(
     item: ItemDto,
     coverUrl: (ItemDto) -> String?,
     onOpenPlayer: () -> Unit,
-    onPickLayer: (Int) -> Unit,
+    onTracks: () -> Unit,
 ) {
     val timer by engine.sleepTimer.collectAsStateWithLifecycle()
     val layers by engine.layers.collectAsStateWithLifecycle()
-    var showTracks by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -99,10 +102,7 @@ private fun MiniPlayer(
                 )
             }
         }
-        Box {
-            TracksIconButton(playingCount(player, layers)) { showTracks = true }
-            if (showTracks) TracksFlyout(engine, coverUrl, onPickLayer, onDismiss = { showTracks = false })
-        }
+        TracksIconButton(playingCount(player, layers), onTracks)
         IconButton(onClick = engine::togglePlay) {
             Icon(
                 if (player.isPlaying) AppIcons.Pause else AppIcons.Play,
