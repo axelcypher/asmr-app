@@ -23,6 +23,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import java.time.OffsetDateTime
 
@@ -36,8 +37,8 @@ class SubscriptionFeed(
     private val imports: ImportStore,
     private val http: HttpClient = HttpClient(CIO) { sessionCheckDefaults() },
 ) {
-    /** Eine Seite der Quelle: Clips, dazu die Zahl der Beiträge ohne Ton und der Anfang der nächsten Seite. */
-    private class Page(val posts: List<SubscriptionPostDto>, val hidden: Int, val next: String?)
+    /** Eine Seite der Quelle: Clips, die Zahl der Beiträge ohne Ton, bis wann sie zurückreicht und der Anfang der nächsten. */
+    private class Page(val posts: List<SubscriptionPostDto>, val hidden: Int, val reachesTo: Long?, val next: String?)
 
     /**
      * Neueste zuerst; [creator] ist die `creatorId` eines Beitrags, [cursor] der `nextCursor` der vorigen Seite.
@@ -51,18 +52,28 @@ class SubscriptionFeed(
         val posts = mutableListOf<SubscriptionPostDto>()
         var hidden = 0
         var next = cursor
+        var reachesTo: Long? = null
+        var problem: String? = null
         for (request in 1..MAX_REQUESTS) {
-            val page = when (provider) {
-                SourceProvider.PATREON -> patreon(session, creator, next)
-                SourceProvider.FANSLY -> fansly(session, creator, next)
+            val page = try {
+                when (provider) {
+                    SourceProvider.PATREON -> patreon(session, creator, next)
+                    SourceProvider.FANSLY -> fansly(session, creator, next)
+                }
+            } catch (e: LibraryException) {
+                // Was schon da ist, bleibt; der nächste Aufruf setzt an derselben Stelle an.
+                if (request == 1) throw e
+                problem = e.message
+                break
             }
+            reachesTo = page.reachesTo ?: reachesTo
             posts += page.posts
             hidden += page.hidden
             val stuck = page.next == next
             next = page.next.takeIf { !stuck }
             if (next == null || posts.size >= ENOUGH) break
         }
-        return SubscriptionPageDto(withImports(posts.distinctBy { it.id }), next, hidden)
+        return SubscriptionPageDto(withImports(posts.distinctBy { it.id }), next, hidden, reachesTo, problem)
     }
 
     private suspend fun withImports(posts: List<SubscriptionPostDto>): List<SubscriptionPostDto> {
@@ -79,7 +90,7 @@ class SubscriptionFeed(
 
     private suspend fun patreon(session: String, creator: String?, cursor: String?): Page {
         val body = request(SourceProvider.PATREON, session, "https://www.patreon.com/api/${if (creator == null) "stream" else "posts"}") {
-            parameter("include", "campaign,attachments_media,audio,media")
+            parameter("include", "campaign,attachments,attachments_media,audio,media")
             parameter("fields[campaign]", "name,avatar_photo_url")
             parameter(
                 "fields[post]",
@@ -99,11 +110,11 @@ class SubscriptionFeed(
             parameter("json-api-version", "1.0")
         }
         val included = body["included"].items().associateBy { it["type"].text() to it["id"].text() }
-        val all = body["data"].items()
+        val all = (body["data"] as? JsonArray)?.toList() ?: throw unexpected(SourceProvider.PATREON)
         val posts = all.mapNotNull { patreonPost(it, included) }
         val next = body["links"]["next"].text()
             ?.let { link -> runCatching { Url(if ("://" in link) link else "https://$link").parameters["page[cursor]"] }.getOrNull() }
-        return Page(posts, all.size - posts.size, next)
+        return Page(posts, all.size - posts.size, publishedAt(all.lastOrNull()), next)
     }
 
     private fun patreonPost(post: JsonElement, included: Map<Pair<String?, String?>, JsonElement>): SubscriptionPostDto? {
@@ -114,7 +125,9 @@ class SubscriptionFeed(
             relations[key]["data"].let { it.items().ifEmpty { listOfNotNull(it) } }
         }.mapNotNull { included["media" to it["id"].text()]?.let { found -> it["id"].text() to found["attributes"] } }.distinctBy { it.first }
         val locked = data["current_user_can_view"].text() == "false"
-        val files = media.map { it.second }.filter { isClip(it["file_name"].text()) }
+        val files = media.map { it.second }.filter { isClip(it["file_name"].text()) } +
+            relations["attachments"]["data"].items().mapNotNull { included["attachment" to it["id"].text()]?.get("attributes") }
+                .filter { isClip(it["name"].text()) }
         val mainFile = data["post_file"].takeIf { isClip(it["name"].text()) || isClip(it["url"].text()?.substringBefore('?')) }
         val text = data["content"].text() ?: data["content_json_string"].text().orEmpty()
         val type = data["post_type"].text().orEmpty()
@@ -133,8 +146,8 @@ class SubscriptionFeed(
             creator = campaign["name"].text(),
             creatorId = campaignId,
             creatorImageUrl = imageUrl(campaign["avatar_photo_url"]),
-            publishedAt = data["published_at"].text()?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() },
-            durationSeconds = (listOf(data["post_file"]) + files.map { it["metadata"] }).firstNotNullOfOrNull(::duration),
+            publishedAt = publishedAt(post),
+            durationSeconds = files.mapNotNull { duration(it["metadata"]) }.takeIf { it.isNotEmpty() }?.sum() ?: duration(data["post_file"]),
             clips = files.size.takeIf { it > 0 && !locked },
             locked = locked,
             imageUrl = listOf(data["thumbnail"]["url"], data["image"]["thumb_url"], data["image"]["large_url"], data["image"]["url"])
@@ -142,23 +155,26 @@ class SubscriptionFeed(
         )
     }
 
+    private fun publishedAt(post: JsonElement?): Long? = post["attributes"]["published_at"].text()
+        ?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+
     // --- Fansly ---------------------------------------------------------------------------------
 
     private suspend fun fansly(session: String, creator: String?, cursor: String?): Page {
         if (creator == null) {
-            return fanslyPage(session, "timeline/home", cursor ?: "0") { parameter("mode", "1") }
+            return fanslyPage(session, "timeline/home", cursor ?: "0") { parameter("mode", "0") }
         }
         // Ein Profil kann mehrere Wände haben: der Reihe nach, der Seitenanfang merkt sich die aktuelle.
         val walls = fanslyRequest(session, "account") { parameter("ids", creator) }.items().firstOrNull()["walls"].items()
             .sortedBy { it["pos"].text()?.toIntOrNull() ?: 0 }.mapNotNull { it["id"].text() }
         val index = cursor?.substringBefore(':')?.let(walls::indexOf) ?: 0
-        val wall = walls.getOrNull(index) ?: return Page(emptyList(), 0, null)
+        val wall = walls.getOrNull(index) ?: return Page(emptyList(), 0, null, null)
         val page = fanslyPage(session, "timelinenew/$creator", cursor?.substringAfter(':') ?: "0") {
             parameter("wallId", wall)
             parameter("contentSearch", "")
         }
         val next = page.next?.let { "$wall:$it" } ?: walls.getOrNull(index + 1)?.let { "$it:0" }
-        return Page(page.posts, page.hidden, next)
+        return Page(page.posts, page.hidden, page.reachesTo, next)
     }
 
     private suspend fun fanslyPage(session: String, path: String, before: String, configure: HttpRequestBuilder.() -> Unit): Page {
@@ -167,8 +183,8 @@ class SubscriptionFeed(
             parameter("after", "0")
             configure()
         }
-        val posts = response["posts"].items()
-        if (posts.isEmpty()) return Page(emptyList(), 0, null)
+        val posts = (response["posts"] as? JsonArray)?.toList() ?: throw unexpected(SourceProvider.FANSLY)
+        if (posts.isEmpty()) return Page(emptyList(), 0, null, null)
         // Große Bündel nennen manche Medien nur mit Kennung.
         val known = response["accountMedia"].items().mapNotNull { it["id"].text() }.toSet()
         val missing = response["accountMediaBundles"].items().flatMap { it["bundleContent"].items() }
@@ -176,9 +192,11 @@ class SubscriptionFeed(
         val extra = missing.chunked(MEDIA_BATCH).map { ids -> fanslyRequest(session, "account/media") { parameter("ids", ids.joinToString(",")) } }.filterNotNull()
         val creators = response["accounts"].items().associateBy { it["id"].text() }
         val clips = posts.mapNotNull { fanslyPost(it, creators, listOfNotNull(response) + extra) }
-        // Die Kennungen steigen mit der Zeit; angeheftete Beiträge stehen außer der Reihe.
-        val oldest = posts.mapNotNull { it["id"].text()?.toBigIntegerOrNull() }.minOrNull()?.toString()
-        return Page(clips, posts.size - clips.size, oldest)
+        // Weiter geht es ab dem letzten Beitrag, nicht ab dem ältesten: angeheftete alte stehen ganz oben.
+        val ids = posts.mapNotNull { it["id"].text()?.toBigIntegerOrNull() }
+        val start = before.toBigIntegerOrNull()?.takeIf { it.signum() > 0 }
+        val next = listOfNotNull(ids.lastOrNull(), ids.minOrNull()).firstOrNull { start == null || it < start }
+        return Page(clips, posts.size - clips.size, fanslyTime(posts.last()), next?.toString())
     }
 
     private fun fanslyPost(post: JsonElement, creators: Map<String?, JsonElement>, responses: List<JsonElement>): SubscriptionPostDto? {
@@ -197,7 +215,7 @@ class SubscriptionFeed(
             creator = creator["displayName"].text() ?: creator["username"].text(),
             creatorId = creatorId,
             creatorImageUrl = creator["avatar"]?.let { fanslyImage(listOf(it) + it["variants"].items()) },
-            publishedAt = post["createdAt"].text()?.toLongOrNull()?.let { if (it < SECONDS_LIMIT) it * 1000 else it },
+            publishedAt = fanslyTime(post),
             durationSeconds = lengths.takeIf { it.isNotEmpty() }?.sum(),
             clips = media.size,
             lockedClips = media.size - open.size,
@@ -205,6 +223,9 @@ class SubscriptionFeed(
             imageUrl = fanslyImage(media.flatMap { it.files + it.previews }),
         )
     }
+
+    private fun fanslyTime(post: JsonElement): Long? =
+        post["createdAt"].text()?.toLongOrNull()?.let { if (it < SECONDS_LIMIT) it * 1000 else it }
 
     /** Kleinstes Bild, das für die Übersicht reicht. */
     private fun fanslyImage(files: List<JsonElement>): String? = files
@@ -249,8 +270,12 @@ class SubscriptionFeed(
             status != HttpStatusCode.OK -> throw LibraryException("$name antwortet gerade nicht richtig (Fehler ${status.value}), bitte später noch einmal")
         }
         return runCatching { ApiJson.parseToJsonElement(body) }.getOrNull()
-            ?: throw LibraryException("$name hat etwas Unerwartetes geantwortet, bitte später noch einmal")
+            ?: throw unexpected(provider)
     }
+
+    /** Eine unverständliche Antwort darf nicht wie eine leere Liste aussehen. */
+    private fun unexpected(provider: SourceProvider) =
+        LibraryException("${provider.label} hat etwas Unerwartetes geantwortet, bitte später noch einmal")
 
     private fun isClip(name: String?): Boolean =
         name != null && name.contains('.') && name.substringAfterLast('.').lowercase() in CLIP_EXTENSIONS

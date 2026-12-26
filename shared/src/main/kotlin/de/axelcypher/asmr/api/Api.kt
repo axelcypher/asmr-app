@@ -180,9 +180,18 @@ data class SubscriptionPostDto(
     val importNote: String? = null,
 )
 
-/** [hidden] Beiträge ohne Audio und Video sind weggelassen. */
+/** Ein Stück der Liste; mit [nextCursor] geht es weiter, ohne ist sie zu Ende. */
 @Serializable
-data class SubscriptionPageDto(val posts: List<SubscriptionPostDto>, val nextCursor: String? = null, val hidden: Int = 0)
+data class SubscriptionPageDto(
+    val posts: List<SubscriptionPostDto>,
+    val nextCursor: String? = null,
+    /** So viele Beiträge ohne Audio und Video sind weggelassen. */
+    val hidden: Int = 0,
+    /** Bis zu diesem Zeitpunkt reicht das Stück zurück, auch wenn dort nur weggelassene Beiträge stehen. */
+    val reachesTo: Long? = null,
+    /** Warum das Laden mittendrin aufhörte; [posts] und [nextCursor] gelten trotzdem. */
+    val problem: String? = null,
+)
 
 // --- Upload und Links (Agenten) -----------------------------------------------------------------
 

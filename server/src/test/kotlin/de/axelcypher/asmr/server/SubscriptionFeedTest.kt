@@ -47,7 +47,7 @@ class SubscriptionFeedTest {
 
         val page = feed { if (it.url.parameters["page[cursor]"].isNullOrEmpty()) PATREON_PAGE else """{"data":[]}""" }
             .page(SourceProvider.PATREON, null, null)
-        assertEquals(listOf("1", "2", "3", "5"), page.posts.map { it.id })
+        assertEquals(listOf("1", "2", "3", "5", "8"), page.posts.map { it.id })
         assertEquals(2, page.hidden)
         assertNull(page.nextCursor)
         val (first, second, locked) = page.posts
@@ -89,6 +89,29 @@ class SubscriptionFeedTest {
     }
 
     @Test
+    fun `geladenes bleibt, wenn eine spaetere seite scheitert`() = runBlocking {
+        sources.connect(SourceProvider.PATREON, "abc")
+        val feed = feed { if (it.url.parameters["page[cursor]"].isNullOrEmpty()) PATREON_PAGE else """{"errors":[]}""" }
+        val page = feed.page(SourceProvider.PATREON, null, null)
+        assertEquals(5, page.posts.size)
+        assertEquals("cur=1", page.nextCursor)
+        assertTrue("Unerwartetes" in page.problem!!)
+        assertFailsWith<LibraryException> { feed.page(SourceProvider.PATREON, null, page.nextCursor) }
+        Unit
+    }
+
+    @Test
+    fun `angeheftete alte beitraege ueberspringen nichts`() = runBlocking {
+        sources.connect(SourceProvider.FANSLY, "token")
+        feed { request ->
+            val ids = when (request.url.parameters["before"]) { "0" -> listOf(10, 100, 91); "91" -> listOf(90, 11); else -> emptyList() }
+            """{"response":{"posts":[${ids.joinToString(",") { """{"id":"$it","createdAt":17000000$it,"attachments":[]}""" }}]}}"""
+        }.page(SourceProvider.FANSLY, null, null)
+        assertEquals(listOf<String?>("0", "91", "11"), requests.map { it.url.parameters["before"] })
+        assertEquals("0", requests[0].url.parameters["mode"])
+    }
+
+    @Test
     fun `abgelaufene sitzung und fehler der seite`() = runBlocking {
         val feed = feed { "" }
         assertTrue("nicht verbunden" in assertFailsWith<LibraryException> { feed.page(SourceProvider.FANSLY, null, null) }.message!!)
@@ -112,8 +135,9 @@ class SubscriptionFeedTest {
             ${post(3, """"post_type":"video_external_file","current_user_can_view":false""")},
             ${post(4, """"post_type":"image_file","current_user_can_view":false""")},
             ${post(5, """"post_type":"link","embed":{"url":"https://www.youtube.com/watch?v=1"}""")},
-            ${post(6, """"post_type":"text_only","content":"<p>Hallo</p>"""")}],
-            "included":[{"type":"campaign","id":"7","attributes":{"name":"Mia ASMR"}}],
+            ${post(6, """"post_type":"text_only","content":"<p>Hallo</p>"""")},
+            {"id":"8","type":"post","attributes":{"title":"Alt","post_type":"text_only"},"relationships":{"attachments":{"data":[{"id":"a","type":"attachment"}]}}}],
+            "included":[{"type":"attachment","id":"a","attributes":{"name":"rain.mp3"}},{"type":"campaign","id":"7","attributes":{"name":"Mia ASMR"}}],
             "links":{"next":"www.patreon.com/api/stream?page%5Bcursor%5D=cur%3D1"}}"""
 
         const val FANSLY_PAGE = """{"response":{"posts":[

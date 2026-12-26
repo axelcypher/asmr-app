@@ -188,6 +188,14 @@ class AgentApiTest {
     }
 
     @Test
+    fun `abos nur fuer admins`() = api { api ->
+        assertTrue("nicht verbunden" in api.fails("list_subscription_posts", """{"provider":"PATREON"}"""))
+        val guest = users.createSession(users.create("gast", "zehn-zeichen-lang", isAdmin = false).id)
+        assertEquals(HttpStatusCode.Forbidden, api.http.get("/api/sources/PATREON/posts") { bearerAuth(guest) }.status)
+        assertEquals(HttpStatusCode.NotFound, api.http.get("/api/sources/x/posts") { bearerAuth(KEY) }.status)
+    }
+
+    @Test
     fun `protokoll und anmeldung`() = api { api ->
         assertEquals(HttpStatusCode.Unauthorized, api.rpc("{}", token = null).status)
         assertEquals(HttpStatusCode.Unauthorized, api.rpc("{}", token = "falsch").status)

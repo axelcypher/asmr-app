@@ -128,7 +128,8 @@ dialog::backdrop { background: #000a; }
 .feed-creators button { flex: 0 0 96px; min-width: 0; background: none; border: 0; border-radius: var(--radius); padding: 10px 6px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .feed-creators button:hover, .feed-creators button.active { background: var(--surface-2); }
 .feed-creators .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.feed-avatar { width: 52px; height: 52px; border-radius: 50%; background: var(--surface-2); overflow: hidden; margin-bottom: 4px; }
+.feed-avatar { position: relative; display: grid; place-items: center; color: var(--muted); font-size: 20px; width: 52px; height: 52px; border-radius: 50%; background: var(--surface-2); overflow: hidden; margin-bottom: 4px; }
+.feed-avatar img { position: absolute; inset: 0; }
 .feed-avatar img, .feed-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .feed-filter { padding: 8px 0; }
 .feed-error { color: var(--danger); padding: 10px 0; }
@@ -142,9 +143,11 @@ dialog::backdrop { background: #000a; }
 .feed-text .failed { color: var(--danger); }
 .feed-action { text-align: right; min-width: 84px; }
 .feed-action .done { color: var(--ok); }
+.feed-action .link { background: none; border: 0; padding: 4px 0; color: var(--muted); text-decoration: underline; }
 .feed-foot { padding: 16px 0; }
 .feed-bar { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; padding: 12px 0; background: var(--bg); border-top: 1px solid var(--line); }
 @media (max-width: 800px) {
+  .feed-row input, .feed-bar input { width: 20px; height: 20px; }
   .feed-row { grid-template-columns: auto 80px minmax(0, 1fr); gap: 10px; }
   .feed-thumb { width: 80px; }
   .feed-action { grid-column: 3; text-align: left; }
