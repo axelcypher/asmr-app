@@ -1106,7 +1106,8 @@ const newSource = (provider, creator = null) => ({ provider, creator, posts: [],
 
 /** Bei zwei Seiten reicht die Liste nur so weit zurück, wie beide geladen sind; sonst fehlten dazwischen Beiträge. */
 function visibleFeed(sources) {
-  const limit = Math.max(-Infinity, ...sources.filter((s) => !s.done && !s.error).map((s) => s.reachesTo));
+  // Nur zwischen mehreren Quellen kann etwas dazwischen fehlen; Wände eines Creators beginnen jeweils wieder vorn.
+  const limit = sources.length < 2 ? -Infinity : Math.max(-Infinity, ...sources.filter((s) => !s.done && !s.error).map((s) => s.reachesTo));
   return sources.flatMap((s) => s.posts).filter((p) => !p.publishedAt || p.publishedAt >= limit)
     .sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0));
 }
