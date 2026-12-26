@@ -2,6 +2,7 @@ package de.axelcypher.asmr.ui.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,14 +10,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,85 +28,96 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.playback.PlaybackEngine
+import de.axelcypher.asmr.playback.PlayerState
 import de.axelcypher.asmr.ui.AppIcons
 import de.axelcypher.asmr.ui.library.Cover
 
 enum class Tab { Library, Profile }
 
-/** Menüleiste: Bibliothek, in der Mitte der laufende Track (öffnet den Player), Profil. */
+/**
+ * Untere Leiste: sobald etwas geladen ist, oben der laufende Track (öffnet den Player) mit
+ * Spuren-Knopf und Play/Pause, darunter die Navigation.
+ */
 @Composable
 fun NowPlayingBar(
     engine: PlaybackEngine,
-    coverUrl: (Long) -> String?,
+    coverUrl: (ItemDto) -> String?,
     tab: Tab,
     onTab: (Tab) -> Unit,
     onOpenPlayer: () -> Unit,
+    onPickLayer: (Int) -> Unit,
 ) {
     val player by engine.player.collectAsStateWithLifecycle()
-    val timer by engine.sleepTimer.collectAsStateWithLifecycle()
-    val item = player.current
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .navigationBarsPadding()
-            .height(72.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .navigationBarsPadding(),
     ) {
-        TabButton(AppIcons.Library, "Bibliothek", selected = tab == Tab.Library) { onTab(Tab.Library) }
-
-        Row(
-            Modifier
-                .weight(1f)
-                .padding(horizontal = 8.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickable(enabled = item != null, onClick = onOpenPlayer)
-                .padding(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Cover(item?.let { coverUrl(it.id) }, AppIcons.Headphones, Modifier.size(44.dp), RoundedCornerShape(10.dp))
-            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text(
-                    item?.title ?: "Nichts läuft",
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (item == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                )
-                val sub = timer?.let { sleepLabel(it.endsAt, it.isFading) } ?: item?.creator
-                sub?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (item != null) {
-                IconButton(onClick = engine::togglePlay) {
-                    Icon(
-                        if (player.isPlaying) AppIcons.Pause else AppIcons.Play,
-                        contentDescription = if (player.isPlaying) "Pause" else "Abspielen",
-                    )
-                }
-            }
+        player.current?.let { item ->
+            MiniPlayer(engine, player, item, coverUrl, onOpenPlayer, onPickLayer)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         }
-
-        TabButton(AppIcons.Person, "Profil", selected = tab == Tab.Profile) { onTab(Tab.Profile) }
+        Row(Modifier.fillMaxWidth().height(60.dp), verticalAlignment = Alignment.CenterVertically) {
+            TabButton(AppIcons.Library, "Bibliothek", tab == Tab.Library, Modifier.weight(1f)) { onTab(Tab.Library) }
+            TabButton(AppIcons.Person, "Profil", tab == Tab.Profile, Modifier.weight(1f)) { onTab(Tab.Profile) }
+        }
     }
 }
 
 @Composable
-private fun TabButton(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+private fun MiniPlayer(
+    engine: PlaybackEngine,
+    player: PlayerState,
+    item: ItemDto,
+    coverUrl: (ItemDto) -> String?,
+    onOpenPlayer: () -> Unit,
+    onPickLayer: (Int) -> Unit,
+) {
+    val timer by engine.sleepTimer.collectAsStateWithLifecycle()
+    val layers by engine.layers.collectAsStateWithLifecycle()
+    var showTracks by remember { mutableStateOf(false) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "Player öffnen", onClick = onOpenPlayer)
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Cover(coverUrl(item), AppIcons.Headphones, Modifier.size(48.dp), RoundedCornerShape(8.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(item.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            (timer?.let { sleepLabel(it.endsAt, it.isFading) } ?: item.creator)?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box {
+            TracksIconButton(playingCount(player, layers)) { showTracks = true }
+            if (showTracks) TracksFlyout(engine, coverUrl, onPickLayer, onDismiss = { showTracks = false })
+        }
+        IconButton(onClick = engine::togglePlay) {
+            Icon(
+                if (player.isPlaying) AppIcons.Pause else AppIcons.Play,
+                contentDescription = if (player.isPlaying) "Pause" else "Abspielen",
+                modifier = Modifier.size(30.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TabButton(icon: ImageVector, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
-        Modifier
-            .width(64.dp)
+        modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 6.dp),

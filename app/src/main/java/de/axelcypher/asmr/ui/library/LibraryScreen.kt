@@ -66,10 +66,12 @@ import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.data.settings.UpdateChannel
 import de.axelcypher.asmr.playback.OfflineStore
 import de.axelcypher.asmr.playback.PlaybackEngine
+import de.axelcypher.asmr.playback.trackNumber
 import de.axelcypher.asmr.ui.AppIcons
 import de.axelcypher.asmr.ui.creator.CreatorSheet
 import de.axelcypher.asmr.ui.imports.ImportDialog
 import de.axelcypher.asmr.ui.imports.ImportsSheet
+import de.axelcypher.asmr.ui.player.LayerPickerSheet
 import de.axelcypher.asmr.ui.player.NowPlayingBar
 import de.axelcypher.asmr.ui.player.PlayerScreen
 import de.axelcypher.asmr.ui.player.Tab
@@ -92,6 +94,8 @@ private sealed interface LibraryDialog {
     data class CategoryEdit(val category: CategoryDto?, val ambient: Boolean = category?.isAmbient == true) : LibraryDialog
     data class Membership(val title: String, val itemId: Long?, val folder: String?) : LibraryDialog
     data class RenamePlaylist(val playlist: PlaylistDto) : LibraryDialog
+    /** Sound für eine Zusatzspur aussuchen (Platz 0 ist Spur 2). */
+    data class PickLayer(val slot: Int) : LibraryDialog
     data class DeletePlaylist(val playlist: PlaylistDto) : LibraryDialog
 }
 
@@ -143,15 +147,26 @@ fun LibraryScreen(
     }
     fun playAmbient(item: ItemDto) {
         askNotifications()
-        engine.playAmbient(item)
+        engine.playAmbient(item)?.let { slot -> viewModel.showMessage("Spur ${trackNumber(slot)}: ${item.title}") }
     }
+    fun setLayer(slot: Int, item: ItemDto) {
+        engine.setLayer(slot, item)
+        val waits = if (engine.player.value.isPlaying) "" else " (startet mit dem nächsten Titel)"
+        viewModel.showMessage("Spur ${trackNumber(slot)}: ${item.title}$waits")
+    }
+    // Heruntergeladene Cover zuerst, damit sie auch ohne Server da sind.
+    val playerCover = remember(offline, state.serverUrl, state.imageVersion) {
+        { item: ItemDto -> offline.localCover(item.id)?.toString() ?: cards.coverUrl(item) }
+    }
+    val pickLayer = remember { { slot: Int -> dialog = LibraryDialog.PickLayer(slot) } }
     fun toggleFavorite(item: ItemDto) {
         viewModel.toggleFavorite(item)
         engine.updateQueueItem(item.copy(isFavorite = !item.isFavorite))
     }
     fun onItemAction(item: ItemDto, action: ItemAction) {
         when (action) {
-            ItemAction.Layer -> engine.setAmbient(item)
+            ItemAction.Layer2 -> setLayer(0, item)
+            ItemAction.Layer3 -> setLayer(1, item)
             ItemAction.Favorite -> toggleFavorite(item)
             ItemAction.AddToPlaylist -> {
                 viewModel.loadPlaylists()
@@ -177,12 +192,13 @@ fun LibraryScreen(
     if (showPlayer) {
         PlayerScreen(
             engine,
-            state.serverUrl,
+            playerCover,
             onClose = { showPlayer = false },
             onCreator = { dialog = LibraryDialog.Creator(it) },
             onFavorite = ::toggleFavorite,
+            onPickLayer = pickLayer,
         )
-        LibraryDialogs(dialog, state, viewModel, client, shared, onClose = { dialog = null; sharedUrl.value = null })
+        LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onClose = { dialog = null; sharedUrl.value = null })
         return
     }
 
@@ -243,13 +259,14 @@ fun LibraryScreen(
         bottomBar = {
             NowPlayingBar(
                 engine = engine,
-                coverUrl = { id -> offline.localCover(id)?.toString() ?: "${AsmrClient.coverUrl(state.serverUrl, id)}?v=${state.imageVersion}" },
+                coverUrl = playerCover,
                 tab = tab,
                 onTab = {
                     tab = it
                     showDownloads = false
                 },
                 onOpenPlayer = { showPlayer = true },
+                onPickLayer = pickLayer,
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -264,7 +281,7 @@ fun LibraryScreen(
                 showDownloads -> DownloadsScreen(
                     offline = offline,
                     onPlay = ::play,
-                    onAmbient = engine::setAmbient,
+                    onLayer = ::setLayer,
                     onClose = { showDownloads = false },
                     bottomBar = {},
                 )
@@ -359,7 +376,7 @@ fun LibraryScreen(
         )
     }
 
-    LibraryDialogs(dialog, state, viewModel, client, shared, onClose = {
+    LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onClose = {
         dialog = null
         sharedUrl.value = null
     })
@@ -410,6 +427,8 @@ private fun LibraryDialogs(
     viewModel: LibraryViewModel,
     client: AsmrClient,
     shared: String?,
+    engine: PlaybackEngine,
+    coverUrl: (ItemDto) -> String?,
     onClose: () -> Unit,
 ) {
     when (dialog) {
@@ -492,6 +511,16 @@ private fun LibraryDialogs(
             initial = state.categoryMembership,
             onSave = {
                 viewModel.saveMembership(dialog.itemId, dialog.folder, it)
+                onClose()
+            },
+            onDismiss = onClose,
+        )
+        is LibraryDialog.PickLayer -> LayerPickerSheet(
+            slot = dialog.slot,
+            load = viewModel::layerSounds,
+            coverUrl = coverUrl,
+            onPick = {
+                engine.setLayer(dialog.slot, it)
                 onClose()
             },
             onDismiss = onClose,

@@ -38,7 +38,7 @@ import de.axelcypher.asmr.ui.formatDuration
 
 /** Alles, was ein Track-Menü anbieten kann. */
 enum class ItemAction {
-    Layer, Favorite, AddToPlaylist, RemoveFromPlaylist, Creator,
+    Layer2, Layer3, Favorite, AddToPlaylist, RemoveFromPlaylist, Creator,
     Download, RemoveDownload, Edit, Categories, Move, Delete,
 }
 
@@ -143,7 +143,8 @@ private fun ItemMenuEntries(item: ItemDto, context: CardContext, download: Offli
     entry(if (item.isFavorite) "Aus Favoriten entfernen" else "Zu Favoriten", ItemAction.Favorite)
     entry("Zu Playlist hinzufügen", ItemAction.AddToPlaylist)
     if (context.inOwnPlaylist) entry("Aus Playlist entfernen", ItemAction.RemoveFromPlaylist)
-    entry("Als zweite Spur (Ambient)", ItemAction.Layer)
+    entry("Als Spur 2 dazulegen", ItemAction.Layer2)
+    entry("Als Spur 3 dazulegen", ItemAction.Layer3)
     entry(if (download == null) "Herunterladen" else "Download entfernen", if (download == null) ItemAction.Download else ItemAction.RemoveDownload)
     if (item.creator != null) entry("ASMRtist-Profil", ItemAction.Creator)
     if (context.isAdmin) {

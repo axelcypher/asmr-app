@@ -8,20 +8,23 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.playback.DEFAULT_LAYER_VOLUME
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-data class StoredAmbient(val item: ItemDto, val volume: Float)
+data class StoredLayer(val item: ItemDto, val volume: Float)
 
 enum class UpdateChannel { STABLE, NIGHTLY }
 
 /** Einstellungen, die beim nächsten Einschlafen wieder da sein sollen. */
 class PlaybackSettings(private val dataStore: DataStore<Preferences>) {
 
-    val ambient: Flow<StoredAmbient?> = dataStore.data.map { prefs ->
-        val json = prefs[AMBIENT_ITEM] ?: return@map null
-        val item = runCatching { ApiJson.decodeFromString<ItemDto>(json) }.getOrNull() ?: return@map null
-        StoredAmbient(item, prefs[AMBIENT_VOLUME] ?: 0.5f)
+    /** Zusatzspuren nach Platz (Spur 2, Spur 3); null = nichts gespeichert. */
+    val layers: Flow<List<StoredLayer?>> = dataStore.data.map { prefs ->
+        LAYER_KEYS.map { keys ->
+            val item = prefs[keys.item]?.let { runCatching { ApiJson.decodeFromString<ItemDto>(it) }.getOrNull() }
+            item?.let { StoredLayer(it, prefs[keys.volume] ?: DEFAULT_LAYER_VOLUME) }
+        }
     }
 
     val fadeMinutes: Flow<Int> = dataStore.data.map { it[FADE_MINUTES] ?: DEFAULT_FADE_MINUTES }
@@ -30,15 +33,15 @@ class PlaybackSettings(private val dataStore: DataStore<Preferences>) {
         prefs[UPDATE_CHANNEL]?.let { runCatching { UpdateChannel.valueOf(it) }.getOrNull() } ?: UpdateChannel.STABLE
     }
 
-    suspend fun saveAmbient(item: ItemDto, volume: Float) {
+    suspend fun saveLayer(slot: Int, item: ItemDto, volume: Float) {
         dataStore.edit {
-            it[AMBIENT_ITEM] = ApiJson.encodeToString(ItemDto.serializer(), item)
-            it[AMBIENT_VOLUME] = volume
+            it[LAYER_KEYS[slot].item] = ApiJson.encodeToString(ItemDto.serializer(), item)
+            it[LAYER_KEYS[slot].volume] = volume
         }
     }
 
-    suspend fun clearAmbient() {
-        dataStore.edit { it.remove(AMBIENT_ITEM) }
+    suspend fun clearLayer(slot: Int) {
+        dataStore.edit { it.remove(LAYER_KEYS[slot].item) }
     }
 
     suspend fun setFadeMinutes(minutes: Int) {
@@ -49,10 +52,16 @@ class PlaybackSettings(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[UPDATE_CHANNEL] = channel.name }
     }
 
+    private class LayerKeys(prefix: String) {
+        val item = stringPreferencesKey("${prefix}_item")
+        val volume = floatPreferencesKey("${prefix}_volume")
+    }
+
     private companion object {
         const val DEFAULT_FADE_MINUTES = 3
-        val AMBIENT_ITEM = stringPreferencesKey("ambient_item")
-        val AMBIENT_VOLUME = floatPreferencesKey("ambient_volume")
+
+        // Spur 2 behält die Schlüssel aus der Zeit mit nur einer Ambient-Spur.
+        val LAYER_KEYS = listOf("ambient", "layer3").map(::LayerKeys)
         val FADE_MINUTES = intPreferencesKey("fade_minutes")
         val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
     }

@@ -13,6 +13,7 @@ import de.axelcypher.asmr.api.FolderDto
 import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.ItemSort
 import de.axelcypher.asmr.api.UpdateItemRequest
 import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.data.settings.PlaybackSettings
@@ -92,6 +93,9 @@ class LibraryViewModel(
     private val messageChannel = Channel<String>(Channel.BUFFERED)
     val messages = messageChannel.receiveAsFlow()
 
+    fun showMessage(text: String) {
+        messageChannel.trySend(text)
+    }
 
     val updateChannel = settings.updateChannel
 
@@ -265,6 +269,20 @@ class LibraryViewModel(
     }
 
     fun clearSearch() = updateSearch { SearchFilters() }
+
+    /** Sounds für eine Zusatzspur: ohne Suchtext alles Ambiente, sonst die Bibliothek; offline die Downloads. */
+    suspend fun layerSounds(query: String): List<ItemDto> = try {
+        if (query.isEmpty()) {
+            val categories = client.home().ambientCategories.flatMap { client.itemsWhere("category" to it.id.toString()) }
+            (categories + client.itemsWhere("ambient" to "true")).distinctBy { it.id }.sortedBy { it.title.lowercase() }
+        } else {
+            client.search(query, emptyList(), null, favoritesOnly = false, null, null, ItemSort.TITLE)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        offlineStore.items.value.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }
+    }
 
     fun loadTags() = action(null) { _state.update { it.copy(availableTags = client.tags()) } }
 

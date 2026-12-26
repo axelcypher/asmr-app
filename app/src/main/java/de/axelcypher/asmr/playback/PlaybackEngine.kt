@@ -32,23 +32,24 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 
-data class AmbientState(val item: ItemDto, val volume: Float, val enabled: Boolean)
-
 /** Ein laufender Sleep-Timer: um [endsAt] (Uhrzeit in ms) ist alles still. */
 data class SleepTimerState(val endsAt: Long, val fadeMillis: Long, val isFading: Boolean = false)
 
 data class PlayerState(
     val queue: List<ItemDto> = emptyList(),
     val current: ItemDto? = null,
+    /** Wiedergabe ist an, auch wenn nur noch Zusatzspuren laufen oder gerade geladen wird. */
     val isPlaying: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val shuffle: Boolean = false,
+    /** Zustand der Hauptspur (Spur 1). */
+    val status: TrackStatus = TrackStatus.Paused,
 )
 
 /**
- * Zwei Player: die Hauptspur (steckt in der MediaSession, also Lockscreen und Benachrichtigung)
- * und eine Ambient-Spur im Endlos-Loop mit eigener Lautstärke. Die Ambient-Spur folgt Play/Pause
- * der Hauptspur und läuft weiter, wenn die Hauptspur zu Ende ist. Der Sleep-Timer blendet beide aus.
+ * Mehrere Player: die Hauptspur (steckt in der MediaSession, also Lockscreen und Benachrichtigung)
+ * und [LAYER_COUNT] Zusatzspuren im Endlos-Loop mit eigener Lautstärke. Die Zusatzspuren folgen
+ * Play/Pause der Hauptspur und laufen weiter, wenn sie zu Ende ist. Der Sleep-Timer blendet alle aus.
  *
  * Lebt so lange wie der Prozess; alle Aufrufe auf dem Main-Thread.
  */
@@ -65,9 +66,10 @@ class PlaybackEngine(
     val mainPlayer: ExoPlayer = buildPlayer(context, handleAudioFocus = true)
         .apply { setHandleAudioBecomingNoisy(true) }
 
-    // Kein eigener Audio-Fokus, sonst würden sich die beiden Player gegenseitig pausieren.
-    private val ambientPlayer: ExoPlayer = buildPlayer(context, handleAudioFocus = false)
-        .apply { repeatMode = Player.REPEAT_MODE_ONE }
+    // Kein eigener Audio-Fokus, sonst würden sich die Player gegenseitig pausieren.
+    private val layerPlayers: List<ExoPlayer> = List(LAYER_COUNT) {
+        buildPlayer(context, handleAudioFocus = false).apply { repeatMode = Player.REPEAT_MODE_ONE }
+    }
 
     /**
      * Großer Puffer (Audio ist klein) überbrückt WLAN-Löcher; die Retry-Policy gibt bei Netzwerkfehlern
@@ -100,10 +102,8 @@ class PlaybackEngine(
                 attempts++
                 scope.launch {
                     delay((attempts * 5_000L).coerceAtMost(30_000L))
-                    if (player.playerError != null) {
-                        player.prepare()
-                        player.play()
-                    }
+                    // Ohne play(): wer inzwischen pausiert hat, will nichts mehr hören.
+                    if (player.playerError != null) player.prepare()
                 }
             }
 
@@ -116,8 +116,9 @@ class PlaybackEngine(
     private val _player = MutableStateFlow(PlayerState())
     val player: StateFlow<PlayerState> = _player
 
-    private val _ambient = MutableStateFlow<AmbientState?>(null)
-    val ambient: StateFlow<AmbientState?> = _ambient
+    /** Zusatzspuren nach Platz; null = Platz ist frei. */
+    private val _layers = MutableStateFlow<List<LayerState?>>(List(LAYER_COUNT) { null })
+    val layers: StateFlow<List<LayerState?>> = _layers
 
     private val _sleepTimer = MutableStateFlow<SleepTimerState?>(null)
     val sleepTimer: StateFlow<SleepTimerState?> = _sleepTimer
@@ -128,11 +129,23 @@ class PlaybackEngine(
         mainPlayer.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = syncState()
 
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncAmbient()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncLayers()
+
+            // Vorübergehend kein Audio-Fokus (Anruf, Navigation): Zusatzspuren schweigen mit.
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = syncLayers()
         })
+        layerPlayers.forEach { player ->
+            player.addListener(object : Player.Listener {
+                override fun onEvents(player: Player, events: Player.Events) = syncState()
+            })
+        }
         scope.launch {
-            val stored = settings.ambient.first() ?: return@launch
-            _ambient.value = AmbientState(stored.item, stored.volume, enabled = false)
+            val stored = settings.layers.first()
+            _layers.update { current ->
+                current.mapIndexed { slot, layer ->
+                    layer ?: stored.getOrNull(slot)?.let { LayerState(it.item, it.volume, enabled = false) }
+                }
+            }
         }
     }
 
@@ -150,16 +163,15 @@ class PlaybackEngine(
     }
 
     /**
-     * Ambiente-Kachel angetippt: läuft schon etwas, wird der Track zur zweiten Spur; sonst spielt er
-     * allein im Loop (als Hauptspur, damit Benachrichtigung und Hintergrund-Wiedergabe greifen).
+     * Ambiente-Kachel angetippt: läuft schon etwas, wird der Track zur Zusatzspur (Rückgabe: ihr Platz);
+     * sonst spielt er allein im Loop (als Hauptspur, damit Benachrichtigung und Hintergrund-Wiedergabe
+     * greifen) und die Rückgabe ist null.
      */
-    fun playAmbient(item: ItemDto) {
-        if (mainPlayer.isPlaying) {
-            setAmbient(item)
-        } else {
-            play(listOf(item), 0)
-            mainPlayer.repeatMode = Player.REPEAT_MODE_ONE
-        }
+    fun playAmbient(item: ItemDto): Int? {
+        if (_player.value.isPlaying) return slotFor(_layers.value, item.id).also { setLayer(it, item) }
+        play(listOf(item), 0)
+        mainPlayer.repeatMode = Player.REPEAT_MODE_ONE
+        return null
     }
 
     /** Ersetzt einen Track in der Warteschlange (z.B. nach Favorit-Umschalten), ohne die Wiedergabe zu stören. */
@@ -173,7 +185,7 @@ class PlaybackEngine(
     }
 
     fun togglePlay() {
-        if (mainPlayer.isPlaying) {
+        if (_player.value.isPlaying) {
             mainPlayer.pause()
         } else {
             if (mainPlayer.playbackState == Player.STATE_ENDED) mainPlayer.seekToDefaultPosition()
@@ -203,52 +215,72 @@ class PlaybackEngine(
     val positionMs get() = mainPlayer.currentPosition
     val durationMs get() = mainPlayer.duration.takeIf { it != C.TIME_UNSET }
 
-    // --- Ambient-Spur ---------------------------------------------------------------------------
+    // --- Zusatzspuren ---------------------------------------------------------------------------
 
-    fun setAmbient(item: ItemDto) {
-        val volume = _ambient.value?.volume ?: DEFAULT_AMBIENT_VOLUME
-        _ambient.value = AmbientState(item, volume, enabled = true)
+    /** Legt [item] auf den Platz [slot] und schaltet ihn ein; die Lautstärke des Platzes bleibt. */
+    fun setLayer(slot: Int, item: ItemDto) {
+        val current = _layers.value[slot]
+        val volume = current?.volume ?: DEFAULT_LAYER_VOLUME
+        updateLayer(slot) { LayerState(item, volume, enabled = true) }
         scope.launch {
-            settings.saveAmbient(item, volume)
-            loadAmbient(item)
-            syncAmbient()
+            settings.saveLayer(slot, item, volume)
+            if (current?.item?.id != item.id || layerPlayers[slot].mediaItemCount == 0) loadLayer(slot, item)
+            syncLayers()
         }
     }
 
-    fun toggleAmbient() {
-        val current = _ambient.value ?: return
-        _ambient.value = current.copy(enabled = !current.enabled)
+    fun toggleLayer(slot: Int) {
+        val layer = _layers.value[slot] ?: return
+        updateLayer(slot) { it?.copy(enabled = !it.enabled) }
         scope.launch {
-            if (current.enabled.not() && ambientPlayer.mediaItemCount == 0) loadAmbient(current.item)
-            syncAmbient()
+            val player = layerPlayers[slot]
+            if (!layer.enabled) {
+                if (player.mediaItemCount == 0) loadLayer(slot, layer.item) else if (player.playerError != null) player.prepare()
+            }
+            syncLayers()
         }
     }
 
-    fun setAmbientVolume(volume: Float) {
-        val current = _ambient.value ?: return
-        _ambient.value = current.copy(volume = volume)
-        if (_sleepTimer.value?.isFading != true) ambientPlayer.volume = volume
-        scope.launch { settings.saveAmbient(current.item, volume) }
+    /** Nur hörbar machen; gespeichert wird mit [saveLayerVolume], wenn der Regler losgelassen ist. */
+    fun setLayerVolume(slot: Int, volume: Float) {
+        updateLayer(slot) { it?.copy(volume = volume) }
+        if (_sleepTimer.value?.isFading != true) layerPlayers[slot].volume = volume
     }
 
-    fun clearAmbient() {
-        _ambient.value = null
-        ambientPlayer.stop()
-        ambientPlayer.clearMediaItems()
-        scope.launch { settings.clearAmbient() }
+    fun saveLayerVolume(slot: Int) {
+        val layer = _layers.value[slot] ?: return
+        scope.launch { settings.saveLayer(slot, layer.item, layer.volume) }
     }
 
-    private suspend fun loadAmbient(item: ItemDto) {
+    fun clearLayer(slot: Int) {
+        updateLayer(slot) { null }
+        layerPlayers[slot].stop()
+        layerPlayers[slot].clearMediaItems()
+        syncState()
+        scope.launch { settings.clearLayer(slot) }
+    }
+
+    private fun updateLayer(slot: Int, change: (LayerState?) -> LayerState?) =
+        _layers.update { layers -> layers.mapIndexed { index, layer -> if (index == slot) change(layer) else layer } }
+
+    private suspend fun loadLayer(slot: Int, item: ItemDto) {
         val session = sessionStore.current() ?: return
-        ambientPlayer.setMediaItem(item.toMediaItem(session.serverUrl))
-        ambientPlayer.prepare()
+        // Inzwischen entfernt oder durch einen anderen Sound ersetzt?
+        if (_layers.value[slot]?.item?.id != item.id) return
+        layerPlayers[slot].setMediaItem(item.toMediaItem(session.serverUrl))
+        layerPlayers[slot].prepare()
     }
 
-    /** Ambient läuft, solange die Hauptspur abspielen will (auch nach deren Ende). */
-    private fun syncAmbient() {
-        val ambient = _ambient.value
-        ambientPlayer.playWhenReady = ambient?.enabled == true && mainPlayer.playWhenReady
-        if (_sleepTimer.value?.isFading != true) ambientPlayer.volume = ambient?.volume ?: 0f
+    /** Zusatzspuren laufen, solange die Hauptspur abspielen will (auch nach deren Ende). */
+    private fun syncLayers() {
+        val mainWants = mainPlayer.playWhenReady &&
+            mainPlayer.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        layerPlayers.forEachIndexed { slot, player ->
+            val layer = _layers.value[slot]
+            player.playWhenReady = layer?.enabled == true && mainWants
+            if (_sleepTimer.value?.isFading != true) player.volume = layer?.volume ?: 0f
+        }
+        syncState()
     }
 
     // --- Sleep-Timer ----------------------------------------------------------------------------
@@ -285,17 +317,17 @@ class PlaybackEngine(
             delay(endsAt - fadeMillis - System.currentTimeMillis())
             _sleepTimer.update { it?.copy(isFading = true) }
             val mainStart = mainPlayer.volume
-            val ambientStart = ambientPlayer.volume
+            val layerStarts = layerPlayers.map { it.volume }
             while (isActive) {
                 val left = endsAt - System.currentTimeMillis()
                 if (left <= 0) break
                 val factor = left.toFloat() / fadeMillis.coerceAtLeast(1)
                 mainPlayer.volume = mainStart * factor
-                ambientPlayer.volume = ambientStart * factor
+                layerPlayers.forEachIndexed { slot, player -> player.volume = layerStarts[slot] * factor }
                 delay(FADE_STEP_MS)
             }
             mainPlayer.pause()
-            ambientPlayer.pause()
+            layerPlayers.forEach { it.pause() }
             _sleepTimer.value = null
             restoreVolumes()
         }
@@ -303,24 +335,36 @@ class PlaybackEngine(
 
     private fun restoreVolumes() {
         mainPlayer.volume = 1f
-        ambientPlayer.volume = _ambient.value?.volume ?: 0f
+        layerPlayers.forEachIndexed { slot, player -> player.volume = _layers.value[slot]?.volume ?: 0f }
     }
 
     // --- Intern ---------------------------------------------------------------------------------
 
-
     private fun syncState() {
+        _layers.update { layers ->
+            layers.mapIndexed { slot, layer -> layer?.copy(status = trackStatus(layerPlayers[slot].facts(), layer.enabled)) }
+        }
+        val status = trackStatus(mainPlayer.facts())
+        val layersActive = _layers.value.any { it?.status == TrackStatus.Playing || it?.status == TrackStatus.Loading }
         val queue = _player.value.queue
         val currentId = mainPlayer.currentMediaItem?.mediaId
         _player.update {
             it.copy(
                 current = queue.firstOrNull { item -> item.id.toString() == currentId },
-                isPlaying = mainPlayer.isPlaying,
+                isPlaying = status == TrackStatus.Playing || status == TrackStatus.Loading || layersActive,
+                status = status,
                 repeatMode = mainPlayer.repeatMode,
                 shuffle = mainPlayer.shuffleModeEnabled,
             )
         }
     }
+
+    private fun Player.facts() = PlayerFacts(
+        isPlaying = isPlaying,
+        wantsToPlay = playWhenReady && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+        hasEnded = playbackState == Player.STATE_ENDED,
+        hasError = playerError != null,
+    )
 
     private fun ItemDto.toMediaItem(serverUrl: String) = MediaItem.Builder()
         .setMediaId(id.toString())
@@ -341,7 +385,6 @@ class PlaybackEngine(
         const val MAX_BUFFER_MS = 30 * 60_000
         const val TARGET_BUFFER_BYTES = 64 * 1024 * 1024
         const val FADE_STEP_MS = 250L
-        const val DEFAULT_AMBIENT_VOLUME = 0.5f
 
         fun audioAttributes() = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

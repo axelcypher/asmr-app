@@ -141,7 +141,7 @@ private fun DetailHeader(detail: Detail, state: LibraryUiState, context: CardCon
             }
 
             Detail.Ambient -> Text(
-                "Antippen legt den Track als zweite Spur unter den laufenden Titel; läuft nichts, spielt er im Loop.",
+                "Antippen legt den Track als weitere Spur unter den laufenden Titel; läuft nichts, spielt er im Loop.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -154,7 +154,7 @@ private fun DetailHeader(detail: Detail, state: LibraryUiState, context: CardCon
         val ambientCategory = detail is Detail.Category && detail.category.isAmbient
         if (ambientCategory) {
             Text(
-                "Ambiente: Antippen legt den Sound als zweite Spur unter den laufenden Titel; läuft nichts, spielt er im Loop.",
+                "Ambiente: Antippen legt den Sound als weitere Spur unter den laufenden Titel; läuft nichts, spielt er im Loop.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
