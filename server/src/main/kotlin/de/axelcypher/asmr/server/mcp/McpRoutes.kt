@@ -73,20 +73,29 @@ fun Route.mcpRoutes(services: Services) = route("/mcp") {
             scheme = request.header(HttpHeaders.XForwardedProto) ?: request.origin.scheme,
             host = request.header(HttpHeaders.XForwardedHost) ?: request.header(HttpHeaders.Host) ?: request.host(),
         )
-        val length = call.request.contentLength() ?: Long.MAX_VALUE
-        if (length > SMALL_BODY_BYTES) largeBodies.withPermit { call.handle(tools, caller) } else call.handle(tools, caller)
+        val length = request.contentLength() ?: Long.MAX_VALUE
+        val body = limited(length) { call.receiveBody() } ?: return@post
+        limited(body.size.toLong()) { call.handle(tools, caller, body) }
     }
 
     get { call.notAllowed() }
     delete { call.notAllowed() }
 }
 
-private suspend fun ApplicationCall.handle(tools: McpTools, caller: Caller) {
-    if ((request.contentLength() ?: 0) > MAX_BODY_BYTES) return tooLarge()
+private suspend fun <T> limited(bytes: Long, block: suspend () -> T): T =
+    if (bytes > SMALL_BODY_BYTES) largeBodies.withPermit { block() } else block()
+
+/** null, wenn die Anfrage zu groß war oder nicht ankam und schon beantwortet ist. */
+private suspend fun ApplicationCall.receiveBody(): ByteArray? {
+    if ((request.contentLength() ?: 0) > MAX_BODY_BYTES) return null.also { tooLarge() }
     // Wer langsam oder gar nicht sendet, darf keinen der wenigen Plätze für große Anfragen besetzen.
     val body = withTimeoutOrNull(BODY_TIMEOUT_MS) { receiveChannel().readBuffer(MAX_BODY_BYTES + 1).readByteArray() }
-        ?: return respondJson(rpcError(JsonNull, -32600, "Request timeout"), HttpStatusCode.RequestTimeout)
-    if (body.size > MAX_BODY_BYTES) return tooLarge()
+    if (body == null) respondJson(rpcError(JsonNull, -32600, "Request timeout"), HttpStatusCode.RequestTimeout)
+    if (body != null && body.size > MAX_BODY_BYTES) return null.also { tooLarge() }
+    return body
+}
+
+private suspend fun ApplicationCall.handle(tools: McpTools, caller: Caller, body: ByteArray) {
     val message = runCatching { ApiJson.parseToJsonElement(body.decodeToString()) }.getOrElse {
         return respondJson(rpcError(JsonNull, -32700, "Parse error"), HttpStatusCode.BadRequest)
     }

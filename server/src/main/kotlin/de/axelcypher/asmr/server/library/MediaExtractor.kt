@@ -26,16 +26,19 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
     private val waiting = AtomicInteger()
 
     override suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double) = run(
-        "-ss", startSeconds.toString(), "-t", durationSeconds.toString(), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
+        "-ss", plain(startSeconds), "-t", plain(durationSeconds), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
         "-map", "0:a:0", "-ac", "2", "-ar", "44100", "-b:a", "96k", "-map_metadata", "-1",
         // Ohne Kopfdaten bleibt die Ausgabe leer, wenn an der Stelle kein Ton ist.
         "-id3v2_version", "0", "-write_xing", "0", "-f", "mp3", "pipe:1",
     )
 
     override suspend fun frame(file: Path, atSeconds: Double) = run(
-        "-ss", atSeconds.toString(), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
+        "-ss", plain(atSeconds), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
         "-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
     )
+
+    /** Double.toString liefert für kleine Werte 1.0E-4, das ffmpeg nicht versteht. */
+    private fun plain(seconds: Double) = seconds.toBigDecimal().toPlainString()
 
     private suspend fun run(vararg arguments: String): ByteArray? {
         // Abgebrochene Anfragen bemerkt der Server nicht: ohne Grenze stünden sie weiter vor allen anderen.

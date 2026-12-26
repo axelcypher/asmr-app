@@ -100,10 +100,6 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
     suspend fun idBySourceKey(sourceKey: String): Long? =
         db.tx { queryOne("SELECT id FROM items WHERE source_key = ?", sourceKey) { it.getLong(1) } }
 
-    suspend fun records(): List<ItemRecord> = db.tx {
-        query("SELECT * FROM items") { it.toRecord() }.map { it.copy(levels = levelsOf(it.id)) }
-    }
-
     suspend fun record(id: Long): ItemRecord? = db.tx {
         queryOne("SELECT * FROM items WHERE id = ?", id) { it.toRecord() }?.let { it.copy(levels = levelsOf(it.id)) }
     }

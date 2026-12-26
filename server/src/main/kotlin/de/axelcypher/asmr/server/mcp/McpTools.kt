@@ -43,6 +43,9 @@ import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -274,17 +277,23 @@ class McpTools(private val services: Services) {
             // Über einen eigenen Upload-Link: so gehen alle Angaben (auch Trigger) denselben Weg, und Rechte
             // und Name sind geprüft, bevor die Datei geladen wird.
             val link = ApiJson.decodeFromString<LinkDto>(
-                send(caller, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest())).bodyAsText(),
+                send(caller, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest(caller))).bodyAsText(),
             )
-            val bytes = fileBytes(a, "dataBase64", "file", MAX_CHAT_FILE_BYTES) ?: throw ToolException("dataBase64 oder file angeben")
-            json(send(caller, HttpMethod.Put, "/uploads/${link.url.substringAfterLast('/')}", bytes))
+            val uploadToken = link.url.substringAfterLast('/')
+            try {
+                val bytes = fileBytes(a, "dataBase64", "file", MAX_CHAT_FILE_BYTES) ?: throw ToolException("dataBase64 oder file angeben")
+                json(send(caller, HttpMethod.Put, "/uploads/$uploadToken", bytes))
+            } finally {
+                // Den Link kennt sonst niemand: nach einem Fehler würde er nur Platz belegen.
+                withContext(NonCancellable + Dispatchers.IO) { services.links.removeUpload(uploadToken) }
+            }
         },
         Tool(
             "create_upload_link",
             "Link für eine Datei beliebiger Größe, 6 Stunden gültig, ohne Anmeldung: Inhalt per HTTP PUT in den Body, Antwort ist der neue Track. " +
                 "Über 90 MB in Teilen nacheinander senden: ?offset=<bisher gesendete Bytes>&complete=false, der letzte Teil nur mit offset. Jeder Teil braucht Content-Length.",
             WRITE, uploadParams(),
-        ) { a, caller -> json(send(caller, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest()))) },
+        ) { a, caller -> json(send(caller, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest(caller)))) },
     )
 
     private fun uploadParams() = listOf(
@@ -297,9 +306,10 @@ class McpTools(private val services: Services) {
         levelMap("levels", "Trigger mit Stärke; ohne Angabe aus Titel und Beschreibung erkannt"),
     )
 
-    private fun Arguments.uploadRequest() = UploadRequest(
+    private suspend fun Arguments.uploadRequest(caller: Caller) = UploadRequest(
         fileName = requireString("fileName"), title = string("title"), creator = string("creator"), folder = string("folder"),
-        description = string("description"), sourceUrl = string("sourceUrl"), levels = levels("levels"),
+        description = string("description"), sourceUrl = string("sourceUrl"),
+        levels = levels("levels")?.let { catalogLevels(caller, it).first },
     )
 
     // --- Importe --------------------------------------------------------------------------------

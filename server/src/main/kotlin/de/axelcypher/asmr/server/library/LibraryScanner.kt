@@ -149,7 +149,7 @@ class LibraryScanner(
             withContext(Dispatchers.IO) { items.setPaths(gone.single().first, relativePath(target), findCover(target)) }
             renames += gone.single().second to relativePath(target)
         }
-        if (renames.isNotEmpty()) followRenamedFolders(renames)
+        if (renames.isNotEmpty()) followRenamedFolders(renames, present)
         renames.size
     }
 
@@ -159,13 +159,15 @@ class LibraryScanner(
      * speichert (Zugriffsregeln, Kategorien, Ambiente). Nur eindeutige Zuordnungen, damit eine Sperre
      * nie auf einem falschen Ordner landet.
      */
-    private suspend fun followRenamedFolders(moves: List<Pair<String, String>>) {
+    private suspend fun followRenamedFolders(moves: List<Pair<String, String>>, present: Set<String>) {
         val mapping = moves.map { (old, new) -> renamedPrefix(old, new) }
             .filter { (from, to) -> from.isNotEmpty() && to.isNotEmpty() }
             .groupBy({ it.first }, { it.second })
             .filterValues { it.distinct().size == 1 }
             .mapValues { it.value.first() }
         for ((from, to) in mapping) {
+            // Liegen dort noch Tracks, wurden nur einzelne verschoben: die Sperre des Ordners muss bleiben.
+            if (present.any { it.startsWith("$from/") }) continue
             folderOwners.forEach { it.renameFolder(from, to) }
             log.info("Ordner umbenannt: {} -> {}", from, to)
         }
@@ -390,6 +392,7 @@ class LibraryScanner(
     private fun resolveFolder(folder: String): Path {
         val clean = folder.replace('\\', '/').trim().trim('/')
         if (clean.split('/').any { it == ".." || isIgnored(it) }) throw LibraryException("Ungültiger Ordner")
+        if (clean.split('/').any { it.toByteArray().size > 255 }) throw LibraryException("Ordnername zu lang")
         val dir = try {
             mediaDir.resolve(clean).normalize()
         } catch (e: InvalidPathException) {

@@ -466,6 +466,36 @@ class AgentApiTest {
     }
 
     @Test
+    fun `sperre bleibt, wenn nur ein track den ordner verlaesst`() = api { api ->
+        api.scanned("Geheim/a.mp3")
+        api.scanned("Geheim/b.mp3")
+        api.call("set_folder_access", """{"path":"Geheim"}""")
+        media.resolve("Offen").createDirectories()
+        Files.move(media.resolve("Geheim/a.mp3"), media.resolve("Offen/a.mp3"))
+        api.scanner.scan()
+        assertEquals(listOf("Geheim"), FolderAccessStore(db).rules().map { it.path })
+        Files.move(media.resolve("Geheim"), media.resolve("Privat"))
+        api.scanner.scan()
+        assertEquals(listOf("Privat"), FolderAccessStore(db).rules().map { it.path })
+    }
+
+    @Test
+    fun `gescheiterte uploads belegen keinen platz`() = api { api ->
+        // Eine Datei statt des Ordners, in den kopiert wird: der Upload kommt an, das Speichern scheitert.
+        media.toFile().deleteRecursively()
+        media.writeText("NAS weg")
+        val data = Base64.getEncoder().encodeToString("inhalt".toByteArray())
+        repeat(21) { api.fails("upload_clip", """{"fileName":"a.mp3","dataBase64":"$data"}""") }
+        media.toFile().delete()
+        media.createDirectories()
+        val item = ApiJson.decodeFromString<ItemDto>(
+            api.call("upload_clip", """{"fileName":"a.mp3","levels":{"whispering":7},"dataBase64":"$data"}"""),
+        )
+        assertEquals(mapOf("Whispering" to 7), item.levels)
+        assertTrue("zu lang" in api.fails("create_folder", """{"path":"${"x".repeat(300)}"}"""))
+    }
+
+    @Test
     fun `verschieben laesst gleichnamige dateien in ruhe`() = api { api ->
         val mp3 = api.scanned("A/regen.mp3")
         val wav = api.scanned("B/regen.wav")
@@ -599,7 +629,7 @@ class AgentApiTest {
                 api.call("upload_clip", """{"fileName":"film.mp4","dataBase64":"${Base64.getEncoder().encodeToString(video.readBytes())}"}"""),
             ).id
             val heard = root.resolve("gehoert.mp3")
-            val content = api.raw("listen_item", """{"itemId":$id,"startSeconds":1,"durationSeconds":2}""")["content"] as JsonArray
+            val content = api.raw("listen_item", """{"itemId":$id,"startSeconds":0.0001,"durationSeconds":2}""")["content"] as JsonArray
             Files.write(heard, Base64.getDecoder().decode(content[1].jsonObject["data"]!!.jsonPrimitive.content))
             assertEquals(2.0, probe.probe(heard)!!.durationSeconds!!, 0.2)
             assertTrue("Kein Ton" in api.fails("listen_item", """{"itemId":$id,"startSeconds":60}"""))
