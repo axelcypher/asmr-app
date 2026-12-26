@@ -1,0 +1,221 @@
+package de.axelcypher.asmr.server
+
+import de.axelcypher.asmr.api.ImportStatus
+import de.axelcypher.asmr.api.SourceProvider
+import de.axelcypher.asmr.server.db.Database
+import de.axelcypher.asmr.server.db.ImportStore
+import de.axelcypher.asmr.server.db.ItemStore
+import de.axelcypher.asmr.server.db.SourceAccountStore
+import de.axelcypher.asmr.server.db.UserStore
+import de.axelcypher.asmr.server.imports.DownloadException
+import de.axelcypher.asmr.server.imports.Downloader
+import de.axelcypher.asmr.server.imports.GalleryDlDownloader
+import de.axelcypher.asmr.server.imports.ImportWorker
+import de.axelcypher.asmr.server.imports.SourceDownloader
+import de.axelcypher.asmr.server.imports.YtDlpDownloader
+import de.axelcypher.asmr.server.library.LibraryException
+import de.axelcypher.asmr.server.sources.HttpSessionCheck
+import de.axelcypher.asmr.server.sources.SecretBox
+import de.axelcypher.asmr.server.sources.SessionCheck
+import de.axelcypher.asmr.server.sources.SessionState
+import de.axelcypher.asmr.server.sources.SourceAccounts
+import de.axelcypher.asmr.server.sources.SubscriptionPost
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Für Tests, die keine Anmeldungen brauchen. */
+fun testSources(db: Database, check: SessionCheck = SessionCheck { _, _ -> SessionState.Valid("tester") }) =
+    SourceAccounts(SourceAccountStore(db), SecretBox(ByteArray(32) { it.toByte() }), check)
+
+class SourcesTest {
+    private val root: Path = Files.createTempDirectory("asmr-sources")
+    private val db = Database.open("jdbc:sqlite::memory:")
+    private var state: SessionState = SessionState.Valid("tester")
+    private val sources = testSources(db) { _, _ -> state }
+    private val fansly = SourceProvider.FANSLY
+    private val patreon = SourceProvider.PATREON
+
+    @AfterTest
+    fun cleanup() {
+        db.close()
+        root.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun `sitzung liegt verschluesselt in der datenbank`() = runBlocking {
+        val status = sources.connect(fansly, "  geheimes-token ")
+        assertEquals("tester", status.account)
+        val stored = SourceAccountStore(db).get(fansly)!!.secret
+        assertFalse("geheimes-token" in stored)
+        assertEquals("geheimes-token", sources.session(fansly))
+        // Unter anderem Namen oder mit anderem Schlüssel lässt sich der Wert nicht öffnen.
+        assertNull(SecretBox(ByteArray(32) { it.toByte() }).open(stored, "PATREON"))
+        assertNull(SecretBox(ByteArray(32)).open(stored, "FANSLY"))
+        sources.disconnect(fansly)
+        assertFalse(sources.status(fansly).connected)
+        assertNull(sources.session(fansly))
+    }
+
+    @Test
+    fun `abgelehnte und ungueltige sitzungen werden nicht gespeichert`() = runBlocking {
+        for (bad in listOf("", "a b", "x\r\nHost: evil", "ä")) assertFailsWith<LibraryException> { sources.connect(fansly, bad) }
+        state = SessionState.Rejected
+        assertFailsWith<LibraryException> { sources.connect(patreon, "abc") }
+        assertFalse(sources.isConnected(patreon))
+        state = SessionState.Unknown
+        assertNull(sources.connect(patreon, "a=1; session_id=abc123; b=2").account)
+        assertEquals("abc123", sources.session(patreon))
+    }
+
+    @Test
+    fun `schluesseldatei entsteht einmal und nur fuer den server lesbar`() {
+        val file = root.resolve("key")
+        val sealed = SecretBox.fromFile(file).seal("wert", "X")
+        assertEquals("wert", SecretBox.fromFile(file).open(sealed, "X"))
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+    }
+
+    @Test
+    fun `pruefung bei der seite`() = runBlocking {
+        fun check(status: HttpStatusCode, body: String) = HttpSessionCheck(HttpClient(MockEngine { respond(body, status) }))
+        assertEquals(
+            SessionState.Valid("Tobi"),
+            check(HttpStatusCode.OK, """{"data":{"id":"1","attributes":{"full_name":"Tobi"}}}""").check(patreon, "x"),
+        )
+        assertEquals(
+            SessionState.Valid("tobi"),
+            check(HttpStatusCode.OK, """{"success":true,"response":{"account":{"username":"tobi"}}}""").check(fansly, "x"),
+        )
+        assertEquals(SessionState.Rejected, check(HttpStatusCode.Unauthorized, "").check(fansly, "x"))
+        assertEquals(SessionState.Unknown, check(HttpStatusCode.Forbidden, "<html>").check(patreon, "x"))
+        assertEquals(SessionState.Unknown, check(HttpStatusCode.OK, "<html>").check(patreon, "x"))
+    }
+
+    @Test
+    fun `adressen von beitraegen`() {
+        assertEquals("123", SubscriptionPost.parse("https://www.patreon.com/posts/rain-sounds-123?utm=1")?.id)
+        assertEquals("123", SubscriptionPost.parse("https://patreon.com/creator/posts/123")?.id)
+        assertEquals("456", SubscriptionPost.parse("https://fansly.com/post/456")?.id)
+        assertNull(SubscriptionPost.parse("https://fansly.com/creator/posts"))
+        assertNull(SubscriptionPost.parse("https://evil.example/patreon.com/posts/1"))
+        assertNull(SubscriptionPost.parse("https://patreon.com.evil.example/posts/1"))
+    }
+
+    // --- gallery-dl, ersetzt durch ein Skript, das dieselben Dateien ablegt -----------------------
+
+    private val seen = root.resolve("stdin.json")
+
+    private fun fake(script: String): Downloader {
+        val file = root.resolve("fake-gallery-dl")
+        file.writeText("#!/bin/bash\ncat > '$seen'\nprintf '%s\\n' \"\$@\" > '$seen.args'\nD=\$(sed -E 's/.*\"base-directory\":\"([^\"]+)\".*/\\1/' '$seen')\ncd \"\$D\"\n$script\n")
+        file.toFile().setExecutable(true)
+        val ytDlp = YtDlpDownloader("/bin/false")
+        return SourceDownloader(GalleryDlDownloader(file.toString(), sources, ytDlp), ytDlp)
+    }
+
+    private fun tone(name: String) = "ffmpeg -v quiet -f lavfi -i sine=d=1 -c:a aac $name"
+    private fun video(name: String) = "ffmpeg -v quiet -f lavfi -i testsrc=d=1:s=64x64 -f lavfi -i sine=d=1 -c:v mpeg4 -c:a aac $name"
+    private fun json(name: String, body: String) = "echo '$body' > $name"
+    private fun work() = Files.createTempDirectory(root, "work")
+
+    @Test
+    fun `fansly beitrag mit mehreren clips`() = runBlocking {
+        sources.connect(fansly, "geheimes-token")
+        val downloader = fake(
+            listOf(
+                json("post.json", """{"id":"9","content":"\nTapping & Rain #asmr\nmehr","account":{"username":"u","displayName":"Mia"}}"""),
+                video("001.mp4"), json("001.mp4.json", """{"file":{"id":"71","type":"video"},"num":1}"""),
+                video("002.mp4"), json("002.mp4.json", """{"file":{"id":"72","type":"video"},"num":2}"""),
+                "echo '[fansly][warning] 9/73: No format available'",
+            ).joinToString("\n"),
+        )
+        val items = ItemStore(db)
+        val imports = ImportStore(db)
+        val user = UserStore(db).create("tobias", "geheimes-passwort", isAdmin = true)
+        val media = root.resolve("media").createDirectories()
+        val worker = ImportWorker(imports, items, downloader, root.resolve("tmp"), media, Mutex())
+        val job = imports.create("https://fansly.com/post/9", user.id)
+        worker.process(job.id)
+
+        val done = imports.get(job.id)!!
+        assertEquals(ImportStatus.DONE, done.status)
+        assertEquals("1 Clip des Beitrags fehlt: für dein Konto nicht freigeschaltet", done.error)
+        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 1 [9-71].m4a").exists())
+        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 2 [9-72].m4a").exists())
+        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 2 [9-72].jpg").exists())
+        assertEquals(2, items.audioPathsById().size)
+
+        // Die Sitzung geht nur über stdin an gallery-dl, nie über die Prozessliste.
+        assertTrue("geheimes-token" in seen.readText())
+        assertTrue("\"previews\":false" in seen.readText())
+        assertFalse("geheimes-token" in Path.of("$seen.args").readText())
+
+        // Noch einmal: keine Dubletten.
+        worker.process(imports.create("https://fansly.com/post/9", user.id).id)
+        assertEquals(2, items.audioPathsById().size)
+    }
+
+    @Test
+    fun `patreon beitrag mit anhang und bild`() = runBlocking {
+        sources.connect(patreon, "abc")
+        val result = fake(
+            listOf(
+                json("post.json", """{"id":5,"title":"Rain","current_user_can_view":true,"content":"<p>Hallo<br>Welt &amp; mehr</p>","campaign":{"name":"Mia ASMR"},"creator":{"full_name":"Mia"},"tags":["asmr"]}"""),
+                "ffmpeg -v quiet -f lavfi -i testsrc=d=1:s=64x64 -frames:v 1 001.png", json("001.png.json", """{"type":"image_large","num":1}"""),
+                tone("002.m4a"), json("002.m4a.json", """{"type":"postfile","filename":"x","hash":"0123456789abcdef","num":2}"""),
+                tone("003.m4a"), json("003.m4a.json", """{"type":"attachment","filename":"No Talking","hash":"fedcba9876543210","num":3}"""),
+            ).joinToString("\n"),
+        ).download("https://www.patreon.com/posts/rain-5", work())
+        assertEquals(listOf("Rain – Teil 1", "Rain – No Talking"), result.clips.map { it.info.title })
+        assertEquals(listOf("5", "5-fedcba987654"), result.clips.map { it.info.id })
+        assertEquals("Mia ASMR", result.clips[0].info.uploader)
+        assertEquals("Hallo\nWelt & mehr", result.clips[0].info.description)
+        assertTrue(result.clips.all { it.cover!!.exists() && it.info.durationSeconds!! > 0.5 })
+        assertNull(result.note)
+    }
+
+    private fun failure(url: String, script: String) =
+        assertFailsWith<DownloadException> { runBlocking { fake(script).download(url, work()) } }.message!!
+
+    @Test
+    fun `verstaendliche fehler`() {
+        val fanslyPost = "https://fansly.com/post/9"
+        val patreonPost = "https://www.patreon.com/posts/5"
+        assertTrue("nicht verbunden" in failure(fanslyPost, "exit 0"))
+        assertTrue("einzelne Beiträge" in failure("https://fansly.com/mia/posts", "exit 0"))
+
+        runBlocking { sources.connect(fansly, "geheimes-token"); sources.connect(patreon, "abc") }
+        val locked = json("post.json", """{"id":5,"current_user_can_view":false}""")
+        assertTrue("keinen Zugriff" in failure(patreonPost, locked))
+        state = SessionState.Rejected
+        assertTrue("abgelaufen" in failure(patreonPost, locked))
+        assertTrue(runBlocking { sources.status(patreon).expired })
+
+        assertTrue("kennt diesen Beitrag nicht" in failure(fanslyPost, "exit 0"))
+        assertTrue("weder Audio noch Video" in failure(fanslyPost, json("post.json", """{"id":"9"}""")))
+        val silent = "ffmpeg -v quiet -f lavfi -i testsrc=d=1:s=64x64 -c:v mpeg4 001.mp4"
+        assertTrue(
+            "nur Videos ohne Ton" in failure(fanslyPost, listOf(json("post.json", """{"id":"9"}"""), silent, json("001.mp4.json", """{"num":1}""")).joinToString("\n")),
+        )
+        val redacted = failure(fanslyPost, "echo \"[fansly][error] 500 for 'https://cdn/x.mp4?Policy=abc&Signature=s' geheimes-token\"; exit 4")
+        assertEquals("500 for 'https://cdn/x.mp4?…' ***", redacted)
+    }
+}

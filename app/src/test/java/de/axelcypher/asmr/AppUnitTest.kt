@@ -44,4 +44,11 @@ class AppUnitTest {
         assertEquals(64, verifier.length)
         assertNotEquals(verifier, Pkce.newVerifier())
     }
+
+    @Test
+    fun `sitzung aus der cookie zeile`() {
+        assertEquals("abc", de.axelcypher.asmr.ui.profile.sessionCookie("a=1; session_id=abc; b=2"))
+        assertEquals(null, de.axelcypher.asmr.ui.profile.sessionCookie("old_session_id=1; session_id="))
+        assertEquals(null, de.axelcypher.asmr.ui.profile.sessionCookie(null))
+    }
 }

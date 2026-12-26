@@ -24,7 +24,7 @@ import kotlin.io.path.exists
 import kotlin.io.path.extension
 import kotlin.io.path.relativeTo
 
-/** Arbeitet Import-Jobs nacheinander ab, damit yt-dlp den Server nicht mit Parallel-Downloads flutet. */
+/** Arbeitet Import-Jobs nacheinander ab, damit die Downloads den Server nicht parallel fluten. */
 class ImportWorker(
     private val imports: ImportStore,
     private val items: ItemStore,
@@ -54,10 +54,10 @@ class ImportWorker(
         try {
             workDir.deleteRecursively()
             workDir.createDirectories()
-            val download = downloader.download(job.url, workDir)
-            val itemId = store(download)
-            imports.setStatus(jobId, ImportStatus.DONE, itemId = itemId)
-            log.info("Import {} fertig: {} -> Item {}", jobId, job.url, itemId)
+            val downloads = downloader.download(job.url, workDir)
+            val itemIds = downloads.clips.map { store(it) }
+            imports.setStatus(jobId, ImportStatus.DONE, itemId = itemIds.first(), error = downloads.note)
+            log.info("Import {} fertig: {} -> Items {}", jobId, job.url, itemIds)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

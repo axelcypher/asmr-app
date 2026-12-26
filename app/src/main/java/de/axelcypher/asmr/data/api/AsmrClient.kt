@@ -4,6 +4,7 @@ import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.AccessOverviewDto
 import de.axelcypher.asmr.api.AuthConfigDto
 import de.axelcypher.asmr.api.ChangePasswordRequest
+import de.axelcypher.asmr.api.ConnectSourceRequest
 import de.axelcypher.asmr.api.CreateFolderRequest
 import de.axelcypher.asmr.api.CreateUserRequest
 import de.axelcypher.asmr.api.CreatorDto
@@ -15,6 +16,8 @@ import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
 import de.axelcypher.asmr.api.LoginRequest
 import de.axelcypher.asmr.api.LoginResponse
+import de.axelcypher.asmr.api.SourceAccountDto
+import de.axelcypher.asmr.api.SourceProvider
 import de.axelcypher.asmr.api.SsoExchangeRequest
 import de.axelcypher.asmr.api.UpdateCreatorRequest
 import de.axelcypher.asmr.api.UpdateItemRequest
@@ -142,6 +145,20 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
 
     suspend fun deleteUser(id: Long) {
         httpClient.delete("${requireSession().serverUrl}/api/users/$id")
+    }
+
+    // --- Anmeldungen bei Patreon und Fansly ---
+
+    suspend fun sources(): List<SourceAccountDto> = httpClient.get("${requireSession().serverUrl}/api/sources").body()
+
+    suspend fun connectSource(provider: SourceProvider, session: String): SourceAccountDto =
+        httpClient.put("${requireSession().serverUrl}/api/sources/${provider.name}") {
+            contentType(ContentType.Application.Json)
+            setBody(ConnectSourceRequest(session))
+        }.body()
+
+    suspend fun disconnectSource(provider: SourceProvider) {
+        httpClient.delete("${requireSession().serverUrl}/api/sources/${provider.name}")
     }
 
     suspend fun scanLibrary() {

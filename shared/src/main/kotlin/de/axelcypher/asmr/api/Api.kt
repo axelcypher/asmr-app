@@ -116,11 +116,33 @@ data class ImportJobDto(
     val id: Long,
     val url: String,
     val status: ImportStatus,
+    /** Der (erste) importierte Track; ein Beitrag mit mehreren Clips legt mehrere an. */
     val itemId: Long?,
+    /** Grund bei [ImportStatus.FAILED]; bei [ImportStatus.DONE] ein Hinweis, wenn Clips des Beitrags fehlen. */
     val error: String?,
     val createdAt: Long,
     val updatedAt: Long,
 )
+
+/** Seiten, bei denen sich der Server mit dem eigenen Konto anmelden kann, um Abo-Inhalte zu importieren. */
+@Serializable
+enum class SourceProvider { PATREON, FANSLY }
+
+/** Stand einer Anmeldung. Die Sitzung selbst gibt der Server nie heraus. */
+@Serializable
+data class SourceAccountDto(
+    val provider: SourceProvider,
+    val connected: Boolean,
+    /** Name des Kontos, wenn die Seite ihn genannt hat. */
+    val account: String? = null,
+    val connectedAt: Long? = null,
+    /** Die Seite hat die Sitzung zuletzt abgelehnt: neu verbinden. */
+    val expired: Boolean = false,
+)
+
+/** [session]: bei Patreon das Cookie `session_id`, bei Fansly der Header `authorization`. */
+@Serializable
+data class ConnectSourceRequest(val session: String)
 
 // --- Upload und Links (Agenten) -----------------------------------------------------------------
 
