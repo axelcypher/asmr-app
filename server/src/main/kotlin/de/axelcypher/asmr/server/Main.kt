@@ -79,7 +79,7 @@ fun main() {
     val agent = config.agentKey?.let { key ->
         val user = runBlocking { agentUser(users, config.agentUser, log) }
         log.info("Agenten-Zugang aktiv (Konto {})", user.username)
-        AgentAccess(key, user.id, users)
+        AgentAccess(key, user, users)
     }
     // Umkodieren und Uploads dauern: kein Zeitlimit, die Routen selbst sind begrenzt.
     val selfClient = HttpClient(CIO) {

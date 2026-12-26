@@ -1,10 +1,10 @@
 package de.axelcypher.asmr.server.db
 
-import de.axelcypher.asmr.api.DETECTED_TRIGGER_LEVEL
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
 import de.axelcypher.asmr.api.ItemSort
 import de.axelcypher.asmr.api.TagDto
+import de.axelcypher.asmr.server.library.isVideo
 import java.sql.Connection
 import java.sql.ResultSet
 
@@ -22,6 +22,8 @@ data class NewItem(
     /** Bewertungsmatrix Trigger -> Stärke. */
     val levels: Map<String, Int>,
     val ambient: Boolean = false,
+    /** Die Trigger stammen von einem Menschen oder Agenten, nicht nur aus der Erkennung. */
+    val rated: Boolean = false,
 )
 
 data class ItemFiles(val audioPath: String, val coverPath: String?)
@@ -37,6 +39,7 @@ data class ItemRecord(
     val sourceUrl: String?,
     val ambient: Boolean = false,
     val description: String? = null,
+    val rated: Boolean = false,
 )
 
 /**
@@ -61,7 +64,7 @@ data class ItemQuery(
     val maxDuration: Double? = null,
     /** Nur Tracks ohne einen einzigen Trigger. */
     val untaggedOnly: Boolean = false,
-    /** Nur Tracks, die noch niemand bewertet hat: ohne Trigger oder alle auf der Stärke der Erkennung. */
+    /** Nur Tracks, deren Trigger noch niemand bestätigt oder geändert hat. */
     val unratedOnly: Boolean = false,
     val sort: ItemSort = ItemSort.TITLE,
     val page: Int = 0,
@@ -76,10 +79,10 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
     suspend fun add(item: NewItem): Long = db.tx {
         val id = insert(
             """INSERT INTO items (title, creator, duration_seconds, audio_path, cover_path, description,
-                                  source_url, source_key, added_at, is_ambient)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  source_url, source_key, added_at, is_ambient, is_rated)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             item.title, item.creator, item.durationSeconds, item.audioPath, item.coverPath, item.description,
-            item.sourceUrl, item.sourceKey, now(), item.ambient,
+            item.sourceUrl, item.sourceKey, now(), item.ambient, item.rated,
         )
         setLevels(id, item.levels)
         id
@@ -139,10 +142,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             args += it
         }
         if (q.untaggedOnly) where += "NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id)"
-        if (q.unratedOnly) {
-            where += "NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.level <> ?)"
-            args += DETECTED_TRIGGER_LEVEL
-        }
+        if (q.unratedOnly) where += "i.is_rated = 0"
         if (q.favoritesOnly) where += "f.item_id IS NOT NULL"
         q.category?.let { anyOf(where, args, it.itemIds, it.folders, extra = null) }
         q.ambientFolders?.let { anyOf(where, args, emptySet(), it, extra = "i.is_ambient = 1") }
@@ -204,6 +204,17 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
     suspend fun changeLevels(id: Long, changes: Map<String, Int>) = db.tx {
         val names = changes.keys.map { it.trim().lowercase() }.toSet()
         setLevels(id, levelsOf(id).filterKeys { it.lowercase() !in names } + changes)
+    }
+
+    suspend fun setRated(id: Long, rated: Boolean) = db.tx { update("UPDATE items SET is_rated = ? WHERE id = ?", rated, id) }
+
+    /** Setzt alles, was in der Metadaten-Datei steht, auf den Stand von [record] zurück. */
+    suspend fun restore(record: ItemRecord) = db.tx {
+        update(
+            "UPDATE items SET title = ?, creator = ?, description = ?, is_ambient = ?, is_rated = ? WHERE id = ?",
+            record.title, record.creator, record.description, record.ambient, record.rated, record.id,
+        )
+        setLevels(record.id, record.levels)
     }
 
     suspend fun setPaths(id: Long, audioPath: String, coverPath: String?) = db.tx {
@@ -360,6 +371,8 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             addedAt = getLong("added_at"),
             folder = folderOf(audioPath),
             isAmbient = getInt("is_ambient") == 1,
+            isRated = getInt("is_rated") == 1,
+            isVideo = isVideo(audioPath),
         )
     }
 
@@ -373,6 +386,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         sourceUrl = getString("source_url"),
         ambient = getInt("is_ambient") == 1,
         description = getString("description"),
+        rated = getInt("is_rated") == 1,
     )
 
     private companion object {

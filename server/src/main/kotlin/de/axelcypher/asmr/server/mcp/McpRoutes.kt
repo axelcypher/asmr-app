@@ -23,8 +23,10 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.utils.io.readBuffer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.readByteArray
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -36,16 +38,21 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.slf4j.LoggerFactory
 
-private val VERSIONS = listOf("2025-11-25", "2025-06-18", "2025-03-26")
+private val VERSIONS = listOf("2025-11-25", "2025-06-18")
 
 /** Reicht für einen Clip von rund 30 MB als Base64; größere gehen über einen Upload-Link. */
 private const val MAX_BODY_BYTES = 42L * 1024 * 1024
+
+/** Große Anfragen (Clips als Base64) liegen mehrfach im Speicher: höchstens zwei gleichzeitig. */
+private const val SMALL_BODY_BYTES = 1024L * 1024
+private const val BODY_TIMEOUT_MS = 120_000L
+private val largeBodies = Semaphore(2)
 
 private val INSTRUCTIONS = """
 Verwaltung einer privaten ASMR-Bibliothek: Tracks (Audio oder Video), Ordner auf dem NAS, Kategorien, Ambiente, Creator, Bewertungsmatrix, Importe, Playlists, Benutzer. Alles wirkt sofort in App und Weboberfläche.
 
 - Trigger sind die Tags. Jeder hat eine Stärke von 1 bis 10 je Track, 0 heißt "kommt nicht vor". Verfügbare Namen liefert get_catalog; nimm diese, statt eigene zu erfinden. Beim Import automatisch erkannte Trigger stehen auf 5 und beruhen nur auf Titel und Beschreibung, nicht auf dem Ton.
-- Was noch zu bestimmen ist, liefert list_items mit unrated. Setze gehörte Trigger auf ihre wirkliche Stärke; steht danach alles auf 5, gilt der Track weiter als unbewertet.
+- Was noch zu bestimmen ist, liefert list_items mit unrated. Jeder Aufruf von set_triggers markiert den Track als bewertet (isRated), auch mit leerem levels, wenn nichts zu ändern ist. Bewertete fallen aus dem Filter: also immer wieder Seite 0 abrufen, bis sie leer ist.
 - Einen Track bestimmen: get_item, dann listen_item an mehreren Stellen (lange Tracks wechseln den Inhalt), bei Videos dazu view_item_frames. Kommt bei dir kein Ton an, nimm create_media_link mit startSeconds und durationSeconds und öffne die MP3-Datei. Danach set_triggers und update_item (Titel, Creator, Beschreibung) sowie Kategorien mit set_category_items. Trage nur ein, was du wirklich gehört oder gesehen hast.
 - Neue Clips: import_urls lädt über den Downloader (läuft im Hintergrund, Stand mit get_import). Eigene Dateien: upload_clip, größere über create_upload_link.
 - Löschen entfernt Dateien endgültig vom NAS. Vor dem Löschen und vor Änderungen an Benutzern und Zugriffsrechten den Benutzer fragen, wenn er es nicht selbst verlangt hat.
@@ -66,23 +73,25 @@ fun Route.mcpRoutes(services: Services) = route("/mcp") {
             scheme = request.header(HttpHeaders.XForwardedProto) ?: request.origin.scheme,
             host = request.header(HttpHeaders.XForwardedHost) ?: request.header(HttpHeaders.Host) ?: request.host(),
         )
-        if ((call.request.contentLength() ?: 0) > MAX_BODY_BYTES) return@post call.tooLarge()
-        val body = call.receiveChannel().readBuffer(MAX_BODY_BYTES + 1).readByteArray()
-        if (body.size > MAX_BODY_BYTES) return@post call.tooLarge()
-        val message = runCatching { ApiJson.parseToJsonElement(body.decodeToString()) }.getOrElse {
-            return@post call.respondJson(rpcError(JsonNull, -32700, "Parse error"), HttpStatusCode.BadRequest)
-        }
-        if (message is JsonArray && message.isNotEmpty()) {
-            // Mehrere Nachrichten auf einmal gab es nur in Version 2025-03-26.
-            val answers = message.mapNotNull { answer(tools, it, caller) }
-            return@post if (answers.isEmpty()) call.respond(HttpStatusCode.Accepted) else call.respondJson(JsonArray(answers))
-        }
-        val answer = answer(tools, message, caller) ?: return@post call.respond(HttpStatusCode.Accepted)
-        call.respondJson(answer, if (message is JsonObject && "id" in message) HttpStatusCode.OK else HttpStatusCode.BadRequest)
+        val length = call.request.contentLength() ?: Long.MAX_VALUE
+        if (length > SMALL_BODY_BYTES) largeBodies.withPermit { call.handle(tools, caller) } else call.handle(tools, caller)
     }
 
     get { call.notAllowed() }
     delete { call.notAllowed() }
+}
+
+private suspend fun ApplicationCall.handle(tools: McpTools, caller: Caller) {
+    if ((request.contentLength() ?: 0) > MAX_BODY_BYTES) return tooLarge()
+    // Wer langsam oder gar nicht sendet, darf keinen der wenigen Plätze für große Anfragen besetzen.
+    val body = withTimeoutOrNull(BODY_TIMEOUT_MS) { receiveChannel().readBuffer(MAX_BODY_BYTES + 1).readByteArray() }
+        ?: return respondJson(rpcError(JsonNull, -32600, "Request timeout"), HttpStatusCode.RequestTimeout)
+    if (body.size > MAX_BODY_BYTES) return tooLarge()
+    val message = runCatching { ApiJson.parseToJsonElement(body.decodeToString()) }.getOrElse {
+        return respondJson(rpcError(JsonNull, -32700, "Parse error"), HttpStatusCode.BadRequest)
+    }
+    val answer = answer(tools, message, caller) ?: return respond(HttpStatusCode.Accepted)
+    respondJson(answer, if (message is JsonObject && "id" in message) HttpStatusCode.OK else HttpStatusCode.BadRequest)
 }
 
 /** null, wenn die Nachricht keine Antwort erwartet: Benachrichtigungen und Antworten des Clients. */
@@ -159,7 +168,7 @@ private fun rpcError(id: JsonElement, code: Int, message: String) = buildJsonObj
     }
 }
 
-private suspend fun ApplicationCall.respondJson(body: JsonElement, status: HttpStatusCode = HttpStatusCode.OK) =
+private suspend fun ApplicationCall.respondJson(body: JsonObject, status: HttpStatusCode = HttpStatusCode.OK) =
     respondText(body.toString(), ContentType.Application.Json, status)
 
 private suspend fun ApplicationCall.tooLarge() =

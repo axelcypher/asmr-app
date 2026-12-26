@@ -41,6 +41,10 @@ class FolderAccessStore(private val db: Database) : FolderPathOwner {
 
     suspend fun remove(path: String) = db.tx { update("DELETE FROM folder_access WHERE path = ?", path) }
 
+    /** SQLite vergibt freie IDs neu: ein späterer Benutzer darf die Rechte des gelöschten nicht erben. */
+    suspend fun removeUser(userId: Long) = rules().filter { userId in it.userIds }
+        .forEach { set(it.copy(userIds = it.userIds - userId)) }
+
     /** Ordnerpfade, die [user] nicht sehen darf. */
     suspend fun hiddenFor(user: UserRecord): List<String> =
         if (user.isAdmin) emptyList() else rules().filterNot { allows(it, user) }.map { it.path }

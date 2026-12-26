@@ -185,6 +185,11 @@ class Database private constructor(private val connection: Connection) {
             seedTriggerCatalog(),
             "ALTER TABLE categories ADD COLUMN is_ambient INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE categories ADD COLUMN image TEXT",
+            // Eine andere Stärke als die der Erkennung (5) kann bisher nur von Hand kommen.
+            """
+            ALTER TABLE items ADD COLUMN is_rated INTEGER NOT NULL DEFAULT 0;
+            UPDATE items SET is_rated = 1 WHERE id IN (SELECT item_id FROM item_tags WHERE level <> 5)
+            """,
         )
     }
 }

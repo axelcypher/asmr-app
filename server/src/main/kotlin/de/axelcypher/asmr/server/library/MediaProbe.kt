@@ -5,9 +5,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
+import kotlin.io.path.fileSize
 
 data class MediaInfo(
     val durationSeconds: Double?,
@@ -54,20 +55,18 @@ class FfmpegProbe : MediaProbe {
             "ffmpeg", "-v", "quiet", "-y", "-ss", "30", "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
             "-frames:v", "1", "-vf", "scale=480:-2", target.toString(),
         )
-        if (target.exists()) return true
+        if (target.exists() && target.fileSize() > 0) return true
         // Kürzer als 30 s: erstes Bild nehmen.
         run("ffmpeg", "-v", "quiet", "-y", "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), "-frames:v", "1", "-vf", "scale=480:-2", target.toString())
-        return target.exists()
+        if (target.exists() && target.fileSize() > 0) return true
+        target.deleteIfExists()
+        return false
     }
 
-    private fun run(vararg command: String): String? {
-        val process = runCatching { ProcessBuilder(*command).redirectErrorStream(true).start() }.getOrNull()
-            ?: return null
-        val output = process.inputStream.bufferedReader().readText()
-        if (!process.waitFor(2, TimeUnit.MINUTES)) {
-            process.destroyForcibly()
-            return null
-        }
-        return output.takeIf { process.exitValue() == 0 }
+    private fun run(vararg command: String): String? = runMedia(command.toList(), TIMEOUT_SECONDS).output?.decodeToString()
+
+    private companion object {
+        /** Läuft unter der Sperre der Bibliothek, darf also nicht lange dauern; eine NAS-Platte wacht in der Zeit auf. */
+        const val TIMEOUT_SECONDS = 30L
     }
 }

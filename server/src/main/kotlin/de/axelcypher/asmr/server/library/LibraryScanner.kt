@@ -1,5 +1,6 @@
 package de.axelcypher.asmr.server.library
 
+import de.axelcypher.asmr.api.DETECTED_TRIGGER_LEVEL
 import de.axelcypher.asmr.api.UploadRequest
 import de.axelcypher.asmr.server.auth.sha256Hex
 import de.axelcypher.asmr.server.db.FolderPathOwner
@@ -171,10 +172,16 @@ class LibraryScanner(
 
     /** Schreibt die aktuellen Metadaten eines Items in seine Metadaten-Datei, nach [change] an der Datenbank. */
     suspend fun saveMetadata(id: Long, change: suspend () -> Unit = {}) = libraryLock.withLock {
+        val before = items.record(id) ?: throw LibraryException("Nicht gefunden")
         // Unter der Sperre, sonst setzt ein Scan die Änderung aus der noch alten Datei zurück.
         change()
-        val record = items.record(id) ?: throw LibraryException("Nicht gefunden")
-        withContext(Dispatchers.IO) { Sidecars.write(mediaDir.resolve(record.audioPath), record.toSidecar()) }
+        val record = items.record(id)!!
+        try {
+            withContext(Dispatchers.IO) { storing { Sidecars.write(mediaDir.resolve(record.audioPath), record.toSidecar()) } }
+        } catch (e: StorageException) {
+            items.restore(before)
+            throw e
+        }
     }
 
     /**
@@ -187,18 +194,31 @@ class LibraryScanner(
         val source = mediaDir.resolve(record.audioPath)
         val targetFolder = if (targetDir == mediaDir.normalize()) "" else relativePath(targetDir)
         if (folderOf(record.audioPath) == targetFolder) return@withLock
+        val target = targetDir.resolve(source.fileName)
         withContext(Dispatchers.IO) {
-            targetDir.createDirectories()
-            val target = targetDir.resolve(source.fileName)
-            if (target.exists()) throw LibraryException("Im Zielordner gibt es schon ${source.fileName}")
-            val ownCover = IMAGE_EXTENSIONS.map { source.resolveSibling("${source.nameWithoutExtension}.$it") }
-                .firstOrNull { it.isRegularFile() }
-            val sidecar = Sidecars.pathFor(source).takeIf { it.isRegularFile() }
-            Files.move(source, target)
-            ownCover?.let { Files.move(it, targetDir.resolve(it.fileName), StandardCopyOption.REPLACE_EXISTING) }
-            sidecar?.let { Files.move(it, Sidecars.pathFor(target), StandardCopyOption.REPLACE_EXISTING) }
+            requireFreeName(target)
+            storing {
+                createDirectories(targetDir)
+                val companions = companions(source)
+                Files.move(source, target)
+                companions.forEach { Files.move(it, targetDir.resolve(it.fileName)) }
+            }
             items.setPaths(id, relativePath(target), findCover(target))
         }
+    }
+
+    /**
+     * Bilder und Metadaten-Datei, die nur zu [audio] gehören; leer, wenn eine zweite Mediendatei gleichen
+     * Namens (`regen.mp3` und `regen.wav`, von Hand aufs NAS gelegt) sie mitbenutzt.
+     */
+    private fun companions(audio: Path): List<Path> {
+        val shared = MEDIA_EXTENSIONS.any { it != audio.extension.lowercase() && audio.resolveSibling("${audio.nameWithoutExtension}.$it").exists() }
+        if (shared) return emptyList()
+        val images = IMAGE_EXTENSIONS.map { audio.resolveSibling("${audio.nameWithoutExtension}.$it") }
+        return buildList {
+            addAll(images)
+            add(Sidecars.pathFor(audio))
+        }.filter { it.isRegularFile() }
     }
 
     /**
@@ -213,12 +233,11 @@ class LibraryScanner(
             val generated = record.coverPath?.takeIf { it.startsWith(DATA_COVER_PREFIX) }
                 ?.let { coverDir.resolve(it.removePrefix(DATA_COVER_PREFIX)) }
             val files = buildList {
-                IMAGE_EXTENSIONS.forEach { add(audio.resolveSibling("${audio.nameWithoutExtension}.$it")) }
-                add(Sidecars.pathFor(audio))
+                addAll(companions(audio))
                 generated?.let(::add)
                 add(audio)
             }
-            files.forEach { Files.deleteIfExists(it) }
+            storing { files.forEach { Files.deleteIfExists(it) } }
         }
         items.delete(id)
     }
@@ -234,7 +253,7 @@ class LibraryScanner(
         if (extension !in MEDIA_EXTENSIONS) {
             throw LibraryException("Dateityp nicht unterstützt; möglich sind ${MEDIA_EXTENSIONS.sorted().joinToString()}")
         }
-        val folder = request.folder ?: visibleName(request.creator?.takeIf { it.isNotBlank() } ?: "Uploads")
+        val folder = request.folder ?: visibleName(request.creator?.takeIf { it.isNotBlank() } ?: UPLOAD_FOLDER)
         val baseName = visibleName(request.fileName.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.'))
         return resolveFolder(folder).resolve("$baseName.$extension")
     }
@@ -253,7 +272,7 @@ class LibraryScanner(
                 it.nameWithoutExtension.equals(name, ignoreCase = true) &&
                 it.extension.lowercase().let { ext -> ext in MEDIA_EXTENSIONS || ext in IMAGE_EXTENSIONS }
         }
-        if (taken != null) throw LibraryException("Im Zielordner gibt es schon ${taken.name}, bitte einen anderen fileName wählen")
+        if (taken != null) throw LibraryException("Im Zielordner gibt es schon ${taken.name}")
     }
 
     /**
@@ -282,6 +301,7 @@ class LibraryScanner(
                                 title = request.title?.trim()?.ifEmpty { null },
                                 creator = request.creator?.trim()?.ifEmpty { null },
                                 levels = request.levels?.let(::normalizeLevels),
+                                rated = request.levels?.let { true },
                                 sourceUrl = request.sourceUrl,
                                 description = request.description?.ifBlank { null },
                             ),
@@ -321,9 +341,10 @@ class LibraryScanner(
         withContext(Dispatchers.IO) { storing { createDirectories(dir) } }
     }
 
-    suspend fun folderExists(folder: String): Boolean {
+    /** [folder] in der Schreibweise, in der die Bibliothek Pfade speichert; null, wenn es ihn nicht gibt. */
+    suspend fun existingFolder(folder: String): String? {
         val dir = resolveFolder(folder)
-        return withContext(Dispatchers.IO) { dir.isDirectory() }
+        return withContext(Dispatchers.IO) { if (dir.isDirectory()) relativePath(dir) else null }
     }
 
     /** Alle Unterordner (rekursiv, relativ), auch leere; versteckte Ordner ausgenommen. */
@@ -344,7 +365,7 @@ class LibraryScanner(
     }
 
     private fun resolveFolder(folder: String): Path {
-        val clean = folder.trim().trim('/').replace('\\', '/')
+        val clean = folder.replace('\\', '/').trim().trim('/')
         if (clean.split('/').any { it == ".." || isIgnored(it) }) throw LibraryException("Ungültiger Ordner")
         val dir = try {
             mediaDir.resolve(clean).normalize()
@@ -400,6 +421,11 @@ class LibraryScanner(
                 changed = true
             }
         }
+        val rated = sidecar?.rated ?: false
+        if (rated && !record.rated) {
+            items.setRated(record.id, true)
+            changed = true
+        }
         return changed
     }
 
@@ -418,18 +444,21 @@ class LibraryScanner(
         }
         val title = sidecar?.title ?: info?.title ?: cleanTitle(file.nameWithoutExtension)
         val segments = relative.split('/')
-        val creator = sidecar?.creator ?: info?.artist ?: segments.takeIf { it.size >= 2 }?.first()
+        val creator = sidecar?.creator ?: info?.artist ?: segments.takeIf { it.size >= 2 }?.first()?.takeIf { it != UPLOAD_FOLDER }
+        val description = sidecar?.description ?: info?.comment
         return NewItem(
             title = title,
             creator = creator,
             durationSeconds = info?.durationSeconds,
             audioPath = relative,
             coverPath = withContext(Dispatchers.IO) { findCover(file) },
-            description = sidecar?.description ?: info?.comment,
+            description = description,
             sourceUrl = sidecar?.sourceUrl,
             ambient = sidecar?.ambient ?: false,
             sourceKey = null,
-            levels = sidecar?.levels?.let(::normalizeLevels) ?: TriggerTags.detect(title, info?.comment, emptyList()),
+            levels = sidecar?.levels?.let(::normalizeLevels) ?: TriggerTags.detect(title, description, emptyList()),
+            // Ältere Metadaten-Dateien kennen das Feld nicht; andere Stärken als die der Erkennung sind von Hand.
+            rated = sidecar?.rated ?: sidecar?.levels.orEmpty().values.any { it != DETECTED_TRIGGER_LEVEL },
         )
     }
 
@@ -454,11 +483,14 @@ class LibraryScanner(
     private fun relativePath(file: Path) = file.relativeTo(mediaDir).toString().replace('\\', '/')
 
     private fun ItemRecord.toSidecar() =
-        SidecarMetadata(title, creator, levels.takeIf { it.isNotEmpty() }, sourceUrl, ambient.takeIf { it }, description)
+        SidecarMetadata(title, creator, levels.takeIf { it.isNotEmpty() }, sourceUrl, ambient.takeIf { it }, description, rated.takeIf { it })
 
     companion object {
         /** Cover, die im Datenordner statt auf dem NAS liegen (erzeugte Video-Vorschauen). */
         const val DATA_COVER_PREFIX = "@covers/"
+
+        /** Für hochgeladene Clips ohne Creator und Ordner; der Name ist deshalb kein Creator. */
+        const val UPLOAD_FOLDER = "Uploads"
 
         val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "m4b", "aac", "opus", "ogg", "oga", "flac", "wav", "mka")
         val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v")
@@ -472,6 +504,8 @@ class LibraryScanner(
             fileName.replace(TRAILING_ID, "").replace('_', ' ').trim().ifEmpty { fileName }
     }
 }
+
+fun isVideo(path: String) = path.substringAfterLast('.', "").lowercase() in LibraryScanner.VIDEO_EXTENSIONS
 
 /** Ordnerpaar (alt, neu) nach Abschneiden des gemeinsamen Endes; "" wenn nur die Datei gleich ist. */
 internal fun renamedPrefix(oldPath: String, newPath: String): Pair<String, String> {

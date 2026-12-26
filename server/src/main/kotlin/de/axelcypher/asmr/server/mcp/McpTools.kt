@@ -22,10 +22,12 @@ import de.axelcypher.asmr.api.UpdateCreatorRequest
 import de.axelcypher.asmr.api.UpdateItemRequest
 import de.axelcypher.asmr.api.UpdateUserRequest
 import de.axelcypher.asmr.api.UploadRequest
+import de.axelcypher.asmr.api.UserDto
 import de.axelcypher.asmr.server.Services
 import de.axelcypher.asmr.server.mcp.Effect.DESTRUCTIVE
 import de.axelcypher.asmr.server.mcp.Effect.READ
 import de.axelcypher.asmr.server.mcp.Effect.WRITE
+import de.axelcypher.asmr.server.routes.cleanFolder
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.header
 import io.ktor.client.request.request
@@ -56,6 +58,7 @@ private const val MAX_LISTEN_SECONDS = 600.0
 private const val MAX_FRAMES = 8
 private const val MAX_IDS = 200
 private const val MAX_CHAT_FILE_BYTES = 100L * 1024 * 1024
+private const val MAX_IMAGE_BYTES = 15L * 1024 * 1024
 
 /**
  * Alle Tools. Jedes ruft die REST-API dieses Servers mit dem Token des Aufrufers auf: so gelten
@@ -79,7 +82,7 @@ class McpTools(private val services: Services) {
                 flag("favorites", "Nur Favoriten des eigenen Kontos"),
                 flag("ambient", "Nur Ambiente"),
                 flag("untagged", "Nur Tracks ohne Trigger"),
-                flag("unrated", "Nur Tracks, die noch niemand bewertet hat: ohne Trigger oder alle auf 5 wie nach dem Import"),
+                flag("unrated", "Nur Tracks, deren Trigger noch niemand bestätigt hat. Bewertete fallen heraus, daher immer Seite 0 abrufen"),
                 number("minDuration", "Mindestlänge in Sekunden"),
                 number("maxDuration", "Höchstlänge in Sekunden"),
                 text("sort", "Reihenfolge, Standard TITLE; ADDED zeigt die neuesten zuerst", values = listOf("TITLE", "ADDED", "RANDOM")),
@@ -121,29 +124,23 @@ class McpTools(private val services: Services) {
                 text("folder", "Verschiebt die Datei in diesen Ordner, leer heißt oberste Ebene"),
             ),
         ) { a, caller ->
-            val request = UpdateItemRequest(
-                a.string("title"), a.string("creator"), a.levels("levels"), a.string("folder"), a.string("description"),
-            )
-            json(send(caller, HttpMethod.Patch, "/items/${a.requireLong("itemId")}", encode(request)))
+            val (levels, hint) = a.levels("levels")?.let { catalogLevels(caller, it) } ?: (null to null)
+            val request = UpdateItemRequest(a.string("title"), a.string("creator"), levels, a.string("folder"), a.string("description"))
+            json(send(caller, HttpMethod.Patch, "/items/${a.requireLong("itemId")}", encode(request))) + listOfNotNull(hint?.let(::textContent))
         },
         Tool(
             "set_triggers",
-            "Trigger bei einem oder mehreren Tracks setzen; nicht genannte Trigger bleiben. Stärke 0 entfernt einen Trigger.",
+            "Trigger bei einem oder mehreren Tracks setzen; nicht genannte Trigger bleiben. Stärke 0 entfernt einen Trigger. " +
+                "Markiert die Tracks als bewertet; leeres levels bestätigt die vorhandenen Trigger.",
             WRITE,
             listOf(
                 integerList("itemIds", "IDs der Tracks", required = true),
                 levelMap("levels", "Name zu Stärke, z.B. {\"Whispering\": 8, \"Tapping\": 0}", required = true),
             ),
         ) { a, caller ->
-            val changes = a.levels("levels")!!
-            val catalog = ApiJson.decodeFromString<CatalogDto>(get(caller, "/catalog").bodyAsText())
-                .triggers.flatMap { it.triggers }.map { it.lowercase() }.toSet()
-            val unknown = changes.filter { (name, level) -> level > 0 && name.trim().lowercase() !in catalog }.keys
-            val body = encode(UpdateItemRequest(levelChanges = changes))
-            val hint = if (unknown.isEmpty()) emptyList() else {
-                listOf(textContent("Nicht im Katalog, als eigener Trigger eingetragen (Tippfehler?): ${unknown.joinToString()}"))
-            }
-            forEachId(a.ids("itemIds")) { send(caller, HttpMethod.Patch, "/items/$it", body) } + hint
+            val (levels, hint) = catalogLevels(caller, a.levels("levels")!!)
+            val body = encode(UpdateItemRequest(levelChanges = levels))
+            forEachId(a.ids("itemIds"), hint) { send(caller, HttpMethod.Patch, "/items/$it", body) }
         },
         Tool(
             "move_items", "Einen oder mehrere Tracks in einen Ordner verschieben (auch auf dem NAS).", WRITE,
@@ -279,7 +276,7 @@ class McpTools(private val services: Services) {
             val link = ApiJson.decodeFromString<LinkDto>(
                 send(caller, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest())).bodyAsText(),
             )
-            val bytes = fileBytes(a, "dataBase64", "file") ?: throw ToolException("dataBase64 oder file angeben")
+            val bytes = fileBytes(a, "dataBase64", "file", MAX_CHAT_FILE_BYTES) ?: throw ToolException("dataBase64 oder file angeben")
             json(send(caller, HttpMethod.Put, "/uploads/${link.url.substringAfterLast('/')}", bytes))
         },
         Tool(
@@ -358,7 +355,7 @@ class McpTools(private val services: Services) {
         Tool(
             "set_folder_access",
             "Ordner samt Unterordnern auf SSO-Gruppen und Benutzer einschränken; ersetzt die bisherige Regel. Admins sehen immer alles; ohne Gruppen und Benutzer sehen ihn nur Admins.",
-            WRITE,
+            DESTRUCTIVE,
             listOf(
                 text("path", "Pfad des Ordners", required = true),
                 textList("groups", "SSO-Gruppen mit Zugriff"),
@@ -380,7 +377,14 @@ class McpTools(private val services: Services) {
         Tool(
             "remove_folder_access", "Einschränkung eines Ordners aufheben: danach sehen ihn alle Benutzer.", DESTRUCTIVE,
             listOf(text("path", "Pfad des Ordners", required = true)),
-        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/admin/access", null, "path" to a.requireString("path"))) },
+        ) { a, caller ->
+            val path = a.requireString("path")
+            val rules = ApiJson.decodeFromString<AccessOverviewDto>(get(caller, "/admin/access").bodyAsText()).rules
+            if (rules.none { it.path == cleanFolder(path) }) {
+                throw ToolException("Keine Regel für $path; eingeschränkt sind: ${rules.joinToString { it.path }.ifEmpty { "keine Ordner" }}")
+            }
+            done(send(caller, HttpMethod.Delete, "/admin/access", null, "path" to path))
+        },
     )
 
     // --- Kategorien und Ambiente ----------------------------------------------------------------
@@ -459,7 +463,7 @@ class McpTools(private val services: Services) {
         Tool(
             "set_category_image", "Eigenes Bild einer Kategorie setzen (JPEG oder PNG).", WRITE,
             listOf(integer("categoryId", "ID der Kategorie", required = true)) + imageParams(), meta = IMAGE_META,
-        ) { a, caller -> done(send(caller, HttpMethod.Put, "/categories/${a.requireLong("categoryId")}/image", a.image())) },
+        ) { a, caller -> done(send(caller, HttpMethod.Put, "/categories/${a.requireLong("categoryId")}/image", a.image(caller))) },
         Tool(
             "remove_category_image", "Eigenes Bild einer Kategorie entfernen.", DESTRUCTIVE,
             listOf(integer("categoryId", "ID der Kategorie", required = true)),
@@ -543,7 +547,7 @@ class McpTools(private val services: Services) {
         Tool(
             "set_creator_avatar", "Profilbild eines Creators setzen (JPEG oder PNG).", WRITE,
             listOf(text("name", "Name des Creators", required = true)) + imageParams(), meta = IMAGE_META,
-        ) { a, caller -> json(send(caller, HttpMethod.Put, "/creators/${segment(a.requireString("name"))}/avatar", a.image())) },
+        ) { a, caller -> json(send(caller, HttpMethod.Put, "/creators/${segment(a.requireString("name"))}/avatar", a.image(caller))) },
         Tool(
             "fetch_creator_avatar", "Profilbild vom hinterlegten YouTube-Kanal holen.", WRITE,
             listOf(text("name", "Name des Creators", required = true)),
@@ -600,7 +604,7 @@ class McpTools(private val services: Services) {
         Tool("get_me", "Konto, mit dem dieser Zugang arbeitet.", READ, emptyList()) { _, caller -> json(get(caller, "/me")) },
         Tool("list_users", "Alle Benutzer mit Rolle und SSO-Gruppen.", READ, emptyList()) { _, caller -> json(get(caller, "/users")) },
         Tool(
-            "create_user", "Benutzer mit Passwort anlegen.", WRITE,
+            "create_user", "Benutzer mit Passwort anlegen.", DESTRUCTIVE,
             listOf(
                 text("username", "Benutzername", required = true),
                 text("password", "Passwort, mindestens 10 Zeichen", required = true),
@@ -677,12 +681,27 @@ class McpTools(private val services: Services) {
     @Suppress("UNUSED_PARAMETER")
     private fun done(response: HttpResponse, text: String = "Erledigt") = listOf(textContent(text))
 
+    /** Schreibweise des Katalogs übernehmen; eigene Trigger sind erlaubt, werden aber als Hinweis genannt. */
+    private suspend fun catalogLevels(caller: Caller, levels: Map<String, Int>): Pair<Map<String, Int>, String?> {
+        val names = ApiJson.decodeFromString<CatalogDto>(get(caller, "/catalog").bodyAsText())
+            .triggers.flatMap { it.triggers }.associateBy { it.lowercase() }
+        val clean = levels.mapKeys { it.key.trim() }.filterKeys { it.isNotEmpty() }
+        val unknown = clean.filter { (name, level) -> level > 0 && name.lowercase() !in names }.keys
+        val hint = "Nicht im Katalog, als eigener Trigger eingetragen (Tippfehler?): ${unknown.joinToString()}"
+        return clean.mapKeys { names[it.key.lowercase()] ?: it.key } to hint.takeIf { unknown.isNotEmpty() }
+    }
+
+    /** Für Tools, die vor dem Aufruf der API schon Arbeit machen, z.B. eine Datei laden. */
+    private suspend fun requireAdmin(caller: Caller) {
+        if (!ApiJson.decodeFromString<UserDto>(get(caller, "/me").bodyAsText()).isAdmin) throw ToolException("Nur für Admins")
+    }
+
     private fun Arguments.ids(name: String): List<Long> = longs(name)!!.distinct().also {
         if (it.isEmpty() || it.size > MAX_IDS) throw ToolException("$name braucht 1 bis $MAX_IDS IDs")
     }
 
     /** Macht nach einem Fehler weiter und sagt genau, welche IDs nicht geklappt haben. */
-    private suspend fun forEachId(ids: List<Long>, action: suspend (Long) -> Unit): List<JsonObject> {
+    private suspend fun forEachId(ids: List<Long>, hint: String? = null, action: suspend (Long) -> Unit): List<JsonObject> {
         val failed = ids.mapNotNull { id ->
             try {
                 action(id)
@@ -692,8 +711,8 @@ class McpTools(private val services: Services) {
             }
         }
         val summary = "${ids.size - failed.size} von ${ids.size} erledigt"
-        if (failed.isEmpty()) return listOf(textContent(summary))
-        throw ToolException("$summary. Fehlgeschlagen:\n${failed.joinToString("\n")}")
+        if (failed.isEmpty()) return listOfNotNull(summary, hint).map(::textContent)
+        throw ToolException(listOfNotNull("$summary. Fehlgeschlagen:", *failed.toTypedArray(), hint).joinToString("\n"))
     }
 
     // --- Dateien aus Argumenten -----------------------------------------------------------------
@@ -703,10 +722,12 @@ class McpTools(private val services: Services) {
         chatFile("image", "Bild aus dem Chat statt imageBase64"),
     )
 
-    private suspend fun Arguments.image(): ByteArray =
-        fileBytes(this, "imageBase64", "image") ?: throw ToolException("imageBase64 oder image angeben")
+    private suspend fun Arguments.image(caller: Caller): ByteArray {
+        requireAdmin(caller)
+        return fileBytes(this, "imageBase64", "image", MAX_IMAGE_BYTES) ?: throw ToolException("imageBase64 oder image angeben")
+    }
 
-    private suspend fun fileBytes(arguments: Arguments, base64Name: String, fileName: String): ByteArray? {
+    private suspend fun fileBytes(arguments: Arguments, base64Name: String, fileName: String, maxBytes: Long): ByteArray? {
         arguments.string(base64Name)?.let { encoded ->
             return runCatching { Base64.getMimeDecoder().decode(encoded.substringAfter("base64,")) }.getOrNull()
                 ?: throw ToolException("$base64Name ist kein gültiges Base64")
@@ -714,7 +735,7 @@ class McpTools(private val services: Services) {
         val file = arguments.raw(fileName) ?: return null
         val address = ((file as? JsonObject)?.get("download_url") as? JsonPrimitive)?.contentOrNull
             ?: throw ToolException("$fileName braucht download_url")
-        return services.chatFiles.fetch(address, MAX_CHAT_FILE_BYTES)
+        return services.chatFiles.fetch(address, maxBytes)
     }
 
     private fun base64(bytes: ByteArray) = Base64.getEncoder().encodeToString(bytes)

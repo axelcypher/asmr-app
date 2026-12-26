@@ -5,8 +5,6 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Path
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Gerade zu viel zu tun; später noch einmal versuchen. */
@@ -41,36 +39,28 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
 
     private suspend fun run(vararg arguments: String): ByteArray? {
         // Abgebrochene Anfragen bemerkt der Server nicht: ohne Grenze stünden sie weiter vor allen anderen.
+        var acquired = false
         try {
-            if (waiting.incrementAndGet() > MAX_WAITING || withTimeoutOrNull(MAX_WAIT_MS) { slots.acquire() } == null) {
-                throw BusyException("Gerade laufen zu viele Ausschnitte, bitte gleich noch einmal versuchen")
+            if (waiting.incrementAndGet() <= MAX_WAITING) {
+                // Läuft die Zeit genau beim Erhalt ab, zählt der Platz trotzdem, sonst ginge er verloren.
+                withTimeoutOrNull(MAX_WAIT_MS) {
+                    slots.acquire()
+                    acquired = true
+                }
             }
         } finally {
             waiting.decrementAndGet()
         }
-        return try {
-            extract(arguments)
+        if (!acquired) throw BusyException("Gerade laufen zu viele Ausschnitte, bitte gleich noch einmal versuchen")
+        try {
+            val command = listOf(executable, "-v", "error", "-nostdin", *arguments)
+            val result = runInterruptible(Dispatchers.IO) { runMedia(command, TIMEOUT_SECONDS) }
+            if (result.timedOut) throw BusyException("Der Ausschnitt hat zu lange gedauert, bitte kürzer wählen")
+            return result.output?.takeIf { it.isNotEmpty() }
         } finally {
             slots.release()
         }
     }
-
-    private suspend fun extract(arguments: Array<out String>): ByteArray? =
-        runInterruptible(Dispatchers.IO) {
-            val process = ProcessBuilder(executable, "-v", "error", "-nostdin", *arguments)
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start()
-            // Hängt ffmpeg (z.B. NAS weg), beendet der Wächter den Prozess und damit das Lesen.
-            val timeout = CompletableFuture.delayedExecutor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            val watchdog = CompletableFuture.runAsync({ process.destroyForcibly() }, timeout)
-            try {
-                val output = process.inputStream.use { it.readBytes() }
-                if (watchdog.isDone) throw BusyException("Der Ausschnitt hat zu lange gedauert, bitte kürzer wählen")
-                output.takeIf { process.waitFor() == 0 && it.isNotEmpty() }
-            } finally {
-                watchdog.cancel(false)
-                process.destroyForcibly()
-            }
-        }
 
     private companion object {
         const val TIMEOUT_SECONDS = 180L

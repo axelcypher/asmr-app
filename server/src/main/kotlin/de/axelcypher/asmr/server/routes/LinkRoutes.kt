@@ -1,5 +1,6 @@
 package de.axelcypher.asmr.server.routes
 
+import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.LinkDto
 import de.axelcypher.asmr.api.MediaLinkRequest
 import de.axelcypher.asmr.api.UploadProgressDto
@@ -8,6 +9,7 @@ import de.axelcypher.asmr.server.ApiException
 import de.axelcypher.asmr.server.Services
 import de.axelcypher.asmr.server.auth.randomToken
 import de.axelcypher.asmr.server.currentUser
+import de.axelcypher.asmr.server.db.UserRecord
 import de.axelcypher.asmr.server.db.Viewer
 import de.axelcypher.asmr.server.library.LibraryException
 import de.axelcypher.asmr.server.library.storing
@@ -43,6 +45,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
@@ -54,6 +57,7 @@ import kotlin.io.path.fileSize
 /** Mehr als 20 Minuten Ton je Aufnahme nehmen Audio-Modelle nicht an. */
 const val MAX_CLIP_SECONDS = 1200.0
 private const val DEFAULT_CLIP_SECONDS = 180.0
+private const val IDLE_TIMEOUT_MS = 60_000L
 
 /**
  * Links ohne Anmeldung für Programme, die keinen Header setzen können: nur im Speicher, nach kurzer
@@ -61,10 +65,10 @@ private const val DEFAULT_CLIP_SECONDS = 180.0
  */
 class LinkStore(private val uploadDir: Path, private val now: () -> Long = System::currentTimeMillis) {
 
-    /** Die Rechte von [userId] gelten beim Abruf, nicht beim Ausstellen: Entzug wirkt sofort. */
-    class Media(val itemId: Long, val userId: Long, val clip: MediaLinkRequest?, val expiresAt: Long)
+    /** Die Rechte von [user] gelten beim Abruf, nicht beim Ausstellen: Entzug wirkt sofort. */
+    class Media(val item: ItemDto, val user: UserRecord, val clip: MediaLinkRequest?, val expiresAt: Long)
 
-    class Upload(val request: UploadRequest, val userId: Long, val file: Path, val expiresAt: Long) {
+    class Upload(val request: UploadRequest, val user: UserRecord, val file: Path, val expiresAt: Long) {
         /** Der fertige Track: geht die Antwort unterwegs verloren, liefert eine Wiederholung ihn noch einmal. */
         @Volatile
         var itemId: Long? = null
@@ -84,19 +88,19 @@ class LinkStore(private val uploadDir: Path, private val now: () -> Long = Syste
         }
     }
 
-    fun addMedia(itemId: Long, userId: Long, clip: MediaLinkRequest?): Pair<String, Long> {
+    fun addMedia(item: ItemDto, user: UserRecord, clip: MediaLinkRequest?): Pair<String, Long> {
         purge()
         val token = randomToken()
         val expiresAt = now() + MEDIA_TTL_MS
-        media[token] = Media(itemId, userId, clip, expiresAt)
+        media[token] = Media(item, user, clip, expiresAt)
         return token to expiresAt
     }
 
-    fun addUpload(request: UploadRequest, userId: Long): Pair<String, Long> {
+    fun addUpload(request: UploadRequest, user: UserRecord): Pair<String, Long> {
         purge()
         val token = randomToken()
         val expiresAt = now() + UPLOAD_TTL_MS
-        uploads[token] = Upload(request, userId, newUploadFile(), expiresAt)
+        uploads[token] = Upload(request, user, newUploadFile(), expiresAt)
         return token to expiresAt
     }
 
@@ -108,11 +112,14 @@ class LinkStore(private val uploadDir: Path, private val now: () -> Long = Syste
         uploads.remove(token)?.let { Files.deleteIfExists(it.file) }
     }
 
-    /** Begrenzt, wie viel angefangene Uploads auf der Platte der Datenbank liegen. */
-    fun checkRoom() {
-        val open = if (uploadDir.exists()) Files.newDirectoryStream(uploadDir, "*.part").use { it.count() } else 0
+    /** Uploads liegen zunächst auf der Platte der Datenbank und dürfen sie nicht füllen. */
+    fun checkRoom(bytes: Long) {
+        if (uploadDir.createDirectories().toFile().usableSpace - bytes < RESERVED_BYTES) {
+            throw ApiException(HttpStatusCode.InsufficientStorage, "Auf dem Server ist nicht genug Platz")
+        }
+        val open = Files.newDirectoryStream(uploadDir, "*.part").use { it.count() }
         if (open >= MAX_OPEN_UPLOADS) {
-            throw ApiException(HttpStatusCode.ServiceUnavailable, "Zu viele angefangene Uploads, bitte erst andere abschließen")
+            throw ApiException(HttpStatusCode.ServiceUnavailable, "Gerade laufen zu viele Uploads, bitte gleich noch einmal versuchen")
         }
     }
 
@@ -133,6 +140,7 @@ class LinkStore(private val uploadDir: Path, private val now: () -> Long = Syste
         const val MEDIA_TTL_MS = 60 * 60 * 1000L
         const val UPLOAD_TTL_MS = 6 * 60 * 60 * 1000L
         const val MAX_OPEN_UPLOADS = 20
+        const val RESERVED_BYTES = 512L * 1024 * 1024
     }
 }
 
@@ -155,10 +163,10 @@ fun Route.agentMediaRoutes(services: Services) {
 
     post("/items/{id}/link") {
         val id = call.longParameter("id")
-        services.items.files(id, call.viewer(services)) ?: notFound()
+        val item = services.items.get(id, call.viewer(services)) ?: notFound()
         val request = call.receive<MediaLinkRequest>().also(::checkClip)
         val clip = request.takeIf { it.startSeconds != null || it.durationSeconds != null }
-        val (token, expiresAt) = services.links.addMedia(id, call.currentUser().id, clip)
+        val (token, expiresAt) = services.links.addMedia(item, call.currentUser(), clip)
         call.respond(LinkDto(call.publicUrl(services, "/api/links/$token"), expiresAt))
     }
 
@@ -173,7 +181,7 @@ fun Route.agentMediaRoutes(services: Services) {
                 description = query["description"], sourceUrl = query["sourceUrl"],
             )
             services.scanner.checkUpload(request)
-            services.links.checkRoom()
+            withContext(Dispatchers.IO) { services.links.checkRoom(call.request.contentLength() ?: 0) }
             val file = services.links.newUploadFile()
             try {
                 call.receiveInto(file, services.maxUploadBytes)
@@ -188,7 +196,7 @@ fun Route.agentMediaRoutes(services: Services) {
             val user = call.requireAdmin()
             val request = call.receive<UploadRequest>()
             services.scanner.checkUpload(request)
-            val (token, expiresAt) = services.links.addUpload(request, user.id)
+            val (token, expiresAt) = services.links.addUpload(request, user)
             call.respond(LinkDto(call.publicUrl(services, "/api/uploads/$token"), expiresAt))
         }
     }
@@ -198,9 +206,11 @@ fun Route.agentMediaRoutes(services: Services) {
 fun Route.linkRoutes(services: Services) {
     get("/links/{token}") {
         val link = services.links.media(call.parameters["token"]!!) ?: linkGone()
-        val viewer = services.folderAccess.viewer(services.users.byId(link.userId) ?: linkGone())
-        if (link.clip != null) return@get call.respondClip(services, link.itemId, viewer, link.clip)
-        val files = services.items.files(link.itemId, viewer) ?: notFound()
+        val viewer = services.folderAccess.viewer(services.sameUser(link.user) ?: linkGone())
+        // Die ID eines gelöschten Tracks kann inzwischen ein anderer tragen.
+        if (services.items.get(link.item.id, viewer)?.addedAt != link.item.addedAt) linkGone()
+        if (link.clip != null) return@get call.respondClip(services, link.item.id, viewer, link.clip)
+        val files = services.items.files(link.item.id, viewer) ?: notFound()
         val file = services.storedFile(files.audioPath)
         call.response.header(
             HttpHeaders.ContentDisposition,
@@ -216,7 +226,7 @@ fun Route.linkRoutes(services: Services) {
     put("/uploads/{token}") {
         val token = call.parameters["token"]!!
         val upload = services.links.upload(token) ?: linkGone()
-        val user = services.users.byId(upload.userId)?.takeIf { it.isAdmin } ?: linkGone()
+        val user = services.sameUser(upload.user)?.takeIf { it.isAdmin } ?: linkGone()
         if (!upload.busy.tryLock()) throw ApiException(HttpStatusCode.Conflict, "Für diesen Link läuft schon ein Upload")
         try {
             // Zwischen Nachschlagen und Sperre könnte ein anderer Request den Upload verworfen haben.
@@ -230,7 +240,7 @@ fun Route.linkRoutes(services: Services) {
             if (offset != 0L && offset != received) {
                 throw ApiException(HttpStatusCode.Conflict, "Falscher offset, angekommen sind $received Bytes")
             }
-            if (received == 0L) withContext(Dispatchers.IO) { services.links.checkRoom() }
+            if (received == 0L) withContext(Dispatchers.IO) { services.links.checkRoom(call.request.contentLength() ?: 0) }
             call.receiveInto(upload.file, services.maxUploadBytes, offset)
             if (call.request.queryParameters["complete"] == "false") {
                 return@put call.respond(UploadProgressDto(withContext(Dispatchers.IO) { upload.file.fileSize() }))
@@ -250,6 +260,9 @@ fun Route.linkRoutes(services: Services) {
         }
     }
 }
+
+/** Das Konto auf heutigem Stand; die ID eines gelöschten kann inzwischen ein anderes tragen. */
+private suspend fun Services.sameUser(user: UserRecord) = users.byId(user.id)?.takeIf { it.username == user.username }
 
 private fun linkGone(): Nothing = throw ApiException(HttpStatusCode.NotFound, "Link ungültig oder abgelaufen")
 
@@ -297,7 +310,8 @@ private suspend fun ApplicationCall.receiveInto(target: Path, maxBytes: Long, of
         storing { Files.newOutputStream(target, *options) }.use { out ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
-                val read = channel.readAvailable(buffer, 0, buffer.size)
+                val read = withTimeoutOrNull(IDLE_TIMEOUT_MS) { channel.readAvailable(buffer, 0, buffer.size) }
+                    ?: throw ApiException(HttpStatusCode.RequestTimeout, "Übertragung stockt, angekommen sind $total Bytes")
                 if (read < 0) break
                 total += read
                 if (total > maxBytes) tooLarge()

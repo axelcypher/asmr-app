@@ -2,6 +2,8 @@ package de.axelcypher.asmr.server.mcp
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.InetAddress
@@ -23,16 +25,20 @@ fun interface ChatFiles {
  * Link den Server dazu bringen, Geräte im Heimnetz abzufragen.
  */
 class HttpChatFiles : ChatFiles {
+    /** Der Inhalt liegt im Speicher. */
+    private val slots = Semaphore(2)
     private val http = HttpClient.newBuilder()
         .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(10)).build()
 
     /** Das Zeitlimit umfasst auch einen absichtlich langsam gesendeten Inhalt. */
     override suspend fun fetch(address: String, maxBytes: Long): ByteArray =
-        withTimeoutOrNull(5.minutes) { download(address, maxBytes) } ?: throw ToolException("Datei nicht abrufbar: Zeitüberschreitung")
+        withTimeoutOrNull(5.minutes) { slots.withPermit { download(address, maxBytes) } } ?: throw ToolException("Datei nicht abrufbar: Zeitüberschreitung")
 
     private suspend fun download(address: String, maxBytes: Long): ByteArray = runInterruptible(Dispatchers.IO) {
         val uri = runCatching { URI(address) }.getOrNull()
-        if (uri?.scheme?.lowercase() != "https" || uri.host == null) throw ToolException("download_url muss eine https-Adresse sein")
+        if (uri?.scheme?.lowercase() != "https" || uri.host == null || uri.port !in listOf(-1, 443)) {
+            throw ToolException("download_url muss eine https-Adresse ohne besonderen Port sein")
+        }
         try {
             if (InetAddress.getAllByName(uri.host.removeSurrounding("[", "]")).any { !isPublic(it) }) {
                 throw ToolException("download_url zeigt nicht ins öffentliche Internet")

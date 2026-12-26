@@ -53,11 +53,12 @@ was die Weboberfläche kann, und rufen dafür dieselbe API mit denselben Rechten
   auch in Teilen. Vorhandene Dateien werden nie überschrieben.
 - **Klassifizieren:** `set_triggers` für mehrere Tracks auf einmal, Beschreibung des Inhalts (steht auch in
   der Metadaten-Datei), Filter `untagged` für Tracks ohne Trigger und `unrated` für alles, was noch niemand bewertet hat
-  (keine Trigger oder alle auf 5, wie die Erkennung beim Import sie setzt).
+  (jede Änderung der Trigger in App, Weboberfläche oder per Tool gilt als Bewertung).
 
 Anmeldung per `Authorization: Bearer <ASMR_AGENT_API_KEY>`; der Schlüssel gilt für `/mcp` und die ganze API
 und handelt als Konto `ASMR_AGENT_USER`, das eigene Favoriten und Playlists hat. Gesperrt wird der Zugang,
-indem man den Schlüssel entfernt; ein gelöschtes Konto legt der nächste Start neu an. Session-Tokens gehen ebenso. Neue Funktionen der Weboberfläche
+indem man den Schlüssel entfernt; ein gelöschtes Konto legt der nächste Start neu an. Danach auch die Benutzerliste prüfen: mit Admin-Rechten
+kann ein Agent Konten anlegen und Passwörter setzen. Session-Tokens gehen ebenso. Neue Funktionen der Weboberfläche
 bekommen auch ein Tool in `mcp/McpTools.kt`.
 
 Dieselben Funktionen ohne MCP: `GET /api/items/{id}/clip?start=&duration=`, `GET /api/items/{id}/frame?at=`,

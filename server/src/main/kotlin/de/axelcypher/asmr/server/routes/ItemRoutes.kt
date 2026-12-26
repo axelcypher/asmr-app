@@ -77,6 +77,7 @@ fun Route.itemRoutes(services: Services) {
                     services.scanner.saveMetadata(id) {
                         services.items.updateMetadata(id, title, request.creator?.trim(), request.levels, request.description?.trim())
                         request.levelChanges?.let { services.items.changeLevels(id, it) }
+                        if (request.levels != null || request.levelChanges != null) services.items.setRated(id, true)
                     }
                 }
                 call.respond(services.items.get(id, call.viewer(services))!!)

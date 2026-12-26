@@ -12,6 +12,7 @@ import de.axelcypher.asmr.server.auth.sha256Hex
 import de.axelcypher.asmr.server.currentUser
 import de.axelcypher.asmr.server.imports.DownloadException
 import de.axelcypher.asmr.server.library.LibraryException
+import de.axelcypher.asmr.server.library.StorageException
 import de.axelcypher.asmr.server.requireAdmin
 import de.axelcypher.asmr.server.viewer
 import io.ktor.http.HttpStatusCode
@@ -29,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
@@ -106,10 +108,10 @@ fun Route.libraryRoutes(services: Services) {
         put {
             call.requireAdmin()
             val rule = call.receive<FolderAccessDto>()
-            val path = cleanFolder(rule.path)
-            if (path.isEmpty()) throw ApiException(HttpStatusCode.BadRequest, "Die oberste Ebene lässt sich nicht einschränken")
+            val typed = cleanFolder(rule.path)
+            if (typed.isEmpty()) throw ApiException(HttpStatusCode.BadRequest, "Die oberste Ebene lässt sich nicht einschränken")
             // Ein Tippfehler ließe den gemeinten Ordner offen; Regeln zu verschwundenen Ordnern bleiben änderbar.
-            if (services.folderAccess.rules().none { it.path == path }) requireFolder(services, path)
+            val path = if (services.folderAccess.rules().any { it.path == typed }) typed else existingFolder(services, typed)
             services.folderAccess.set(rule.copy(path = path))
             call.respond(HttpStatusCode.NoContent)
         }
@@ -117,7 +119,7 @@ fun Route.libraryRoutes(services: Services) {
         delete {
             call.requireAdmin()
             val path = cleanFolder(call.request.queryParameters["path"].orEmpty())
-            if (services.folderAccess.remove(path) == 0) throw ApiException(HttpStatusCode.NotFound, "Keine Regel für: $path")
+            services.folderAccess.remove(path)
             call.respond(HttpStatusCode.NoContent)
         }
     }
@@ -173,6 +175,9 @@ fun Route.libraryRoutes(services: Services) {
                 services.creators.setAvatar(name, saveImage(services, avatarFileName(name), withContext(Dispatchers.IO) { temp.readBytes() }))
             } catch (e: DownloadException) {
                 throw ApiException(HttpStatusCode.BadGateway, e.message ?: "Profilbild nicht gefunden")
+            } catch (e: IOException) {
+                // yt-dlp fehlt oder lässt sich nicht starten.
+                throw StorageException(e)
             } finally {
                 withContext(Dispatchers.IO) { Files.deleteIfExists(temp) }
             }
@@ -181,9 +186,9 @@ fun Route.libraryRoutes(services: Services) {
     }
 }
 
-internal suspend fun requireFolder(services: Services, path: String) {
-    if (!services.scanner.folderExists(path)) throw ApiException(HttpStatusCode.NotFound, "Ordner nicht gefunden: $path")
-}
+/** Gespeichert wird die Schreibweise der Bibliothek: eine Regel für `A//B` träfe sonst keinen Track. */
+internal suspend fun existingFolder(services: Services, path: String): String =
+    services.scanner.existingFolder(path) ?: throw ApiException(HttpStatusCode.NotFound, "Ordner nicht gefunden: $path")
 
 private fun ApplicationCall.creatorName() =
     parameters["name"]?.trim()?.takeIf { it.isNotEmpty() } ?: throw ApiException(HttpStatusCode.BadRequest, "Name fehlt")
@@ -224,7 +229,8 @@ internal suspend fun saveImage(services: Services, fileName: String, bytes: Byte
 
 private const val AVATAR_SIZE = 512
 
-private fun cleanFolder(path: String) = path.trim().trim('/').replace('\\', '/')
+internal fun cleanFolder(path: String) =
+    path.replace('\\', '/').trim().split('/').filter { it.isNotEmpty() && it != "." }.joinToString("/")
 
 private fun parentOf(path: String) = path.substringBeforeLast('/', missingDelimiterValue = "")
 

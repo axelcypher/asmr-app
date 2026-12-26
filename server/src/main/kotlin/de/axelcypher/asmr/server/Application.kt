@@ -125,9 +125,13 @@ class Services(
 }
 
 /** API-Schlüssel für Agenten (z.B. das MCP-Gateway) und das Konto, als das er handelt. */
-class AgentAccess(private val key: String, private val userId: Long, private val users: UserStore) {
-    /** Liest das Konto jedes Mal neu, damit entzogene Rechte sofort gelten. */
-    suspend fun userFor(token: String): UserRecord? = if (constantTimeEquals(token, key)) users.byId(userId) else null
+class AgentAccess(private val key: String, private val account: UserRecord, private val users: UserStore) {
+    /**
+     * Liest das Konto jedes Mal neu, damit entzogene Rechte sofort gelten. Der Name muss noch stimmen:
+     * die ID eines gelöschten Kontos kann an einen anderen Benutzer gehen.
+     */
+    suspend fun userFor(token: String): UserRecord? =
+        if (constantTimeEquals(token, key)) users.byId(account.id)?.takeIf { it.username == account.username } else null
 }
 
 data class UserPrincipal(val user: UserRecord, val token: String)
@@ -176,7 +180,8 @@ fun Application.asmrModule(services: Services) {
         }
         exception<Throwable> { call, e ->
             // Der Player bricht Streams beim Spulen und Titelwechsel ab; das ist kein Serverfehler.
-            if (generateSequence(e) { it.cause }.any { it is java.io.IOException }) {
+            val causes = generateSequence(e) { it.cause }
+            if (causes.any { it is java.io.IOException } && causes.none { it is java.nio.file.FileSystemException }) {
                 log.debug("Verbindung abgebrochen bei {}", call.safePath())
                 return@exception
             }

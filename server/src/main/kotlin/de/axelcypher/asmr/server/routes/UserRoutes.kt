@@ -84,6 +84,7 @@ fun Route.userRoutes(services: Services) {
         val id = call.longParameter("id")
         if (id == admin.id) throw ApiException(HttpStatusCode.BadRequest, "Das eigene Konto kann nicht gelöscht werden")
         services.users.byId(id) ?: notFound()
+        services.folderAccess.removeUser(id)
         services.users.delete(id)
         call.respond(HttpStatusCode.NoContent)
     }

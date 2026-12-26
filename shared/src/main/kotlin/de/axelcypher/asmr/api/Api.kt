@@ -73,6 +73,9 @@ data class ItemDto(
     val isAmbient: Boolean = false,
     /** Beschreibung des Inhalts; nur beim Abruf eines einzelnen Tracks gefüllt, nicht in Listen. */
     val description: String? = null,
+    /** Jemand hat die Trigger bestätigt oder geändert; sonst stammen sie nur aus der Erkennung. */
+    val isRated: Boolean = false,
+    val isVideo: Boolean = false,
 )
 
 @Serializable

@@ -250,10 +250,9 @@ private suspend fun io.ktor.server.routing.RoutingContext.setCategoryFolder(serv
     call.requireAdmin()
     val id = call.longParameter("id")
     services.categories.get(id) ?: notFound()
-    val path = call.request.queryParameters["path"]?.trim()?.trim('/')?.takeIf { it.isNotEmpty() }
+    val path = call.request.queryParameters["path"]?.let(::cleanFolder)?.takeIf { it.isNotEmpty() }
         ?: throw ApiException(HttpStatusCode.BadRequest, "Ordner fehlt")
-    if (member) requireFolder(services, path)
-    services.categories.setFolder(id, path, member)
+    services.categories.setFolder(id, if (member) existingFolder(services, path) else path, member)
     call.respond(HttpStatusCode.NoContent)
 }
 
@@ -267,10 +266,9 @@ private suspend fun io.ktor.server.routing.RoutingContext.setItemAmbient(service
 
 private suspend fun io.ktor.server.routing.RoutingContext.setFolderAmbient(services: Services, ambient: Boolean) {
     call.requireAdmin()
-    val path = call.request.queryParameters["path"]?.trim()?.trim('/')?.takeIf { it.isNotEmpty() }
+    val path = call.request.queryParameters["path"]?.let(::cleanFolder)?.takeIf { it.isNotEmpty() }
         ?: throw ApiException(HttpStatusCode.BadRequest, "Ordner fehlt")
-    if (ambient) requireFolder(services, path)
-    services.ambientFolders.set(path, ambient)
+    services.ambientFolders.set(if (ambient) existingFolder(services, path) else path, ambient)
     call.respond(HttpStatusCode.NoContent)
 }
 

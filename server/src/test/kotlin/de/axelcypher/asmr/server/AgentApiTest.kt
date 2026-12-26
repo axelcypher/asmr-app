@@ -158,7 +158,7 @@ class AgentApiTest {
             sso = null, scanner = scanner, avatarFetcher = { _, _ -> }, mediaDir = media,
             coverDir = root.resolve("covers"), avatarDir = root.resolve("avatars"),
             extractor = extractor, publicUrl = publicUrl, maxUploadBytes = maxUploadBytes,
-            agent = AgentAccess(KEY, agent.id, users), selfClient = { self },
+            agent = AgentAccess(KEY, agent, users), selfClient = { self },
         )
         testApplication {
             application { asmrModule(services) }
@@ -190,8 +190,6 @@ class AgentApiTest {
         assertEquals(HttpStatusCode.BadRequest, api.rpc("kaputt").status)
         assertEquals(HttpStatusCode.BadRequest, api.rpc("[]").status)
         assertEquals(HttpStatusCode.Accepted, api.rpc("""{"jsonrpc":"2.0","id":1,"result":{}}""").status)
-        assertEquals(1, ApiJson.parseToJsonElement(
-            api.rpc("""[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"x"}]""").bodyAsText()).jsonArray.size)
         assertEquals(-32601, api.result("gibtsnicht")["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
 
         val tools = api.result("tools/list")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject }
@@ -246,17 +244,25 @@ class AgentApiTest {
         }
         assertEquals(names.toSet(), api.item(id).levels.keys)
         assertEquals(names.toSet(), Sidecars.read(media.resolve("a.mp3"))!!.levels!!.keys)
-        assertTrue("Wispering" in api.call("set_triggers", """{"itemIds":[$id],"levels":{"Wispering":4}}"""))
+        // Schreibweise des Katalogs; der Hinweis auf Tippfehler kommt auch, wenn einzelne IDs scheitern.
+        api.call("set_triggers", """{"itemIds":[$id],"levels":{" tapping ":2}}""")
+        assertEquals(2, api.item(id).levels["Tapping"])
+        assertTrue("Wispering" in api.fails("set_triggers", """{"itemIds":[$id,999],"levels":{"Wispering":4}}"""))
     }
 
     @Test
     fun `unbewertete tracks finden`() = api { api ->
         val automatic = api.scanned("Rain.mp3")
-        val rated = api.scanned("b.mp3")
-        items.updateMetadata(automatic, null, null, mapOf("Rain" to 5))
-        api.call("set_triggers", """{"itemIds":[$rated],"levels":{"Rain":5,"Tapping":2}}""")
+        val confirmed = api.scanned("Rain b.mp3")
+        assertEquals(mapOf("Rain" to 5), api.item(automatic).levels)
+        // Auch wer nichts ändert, bestätigt damit; das übersteht den Verlust der Datenbank.
+        api.call("set_triggers", """{"itemIds":[$confirmed],"levels":{}}""")
+        items.delete(confirmed)
+        api.scanner.scan()
         val page = ApiJson.decodeFromString<de.axelcypher.asmr.api.ItemPage>(api.call("list_items", """{"unrated":true}"""))
         assertEquals(listOf(automatic), page.items.map { it.id })
+        api.call("update_item", """{"itemId":$automatic,"title":"nur der Titel"}""")
+        assertFalse(api.item(automatic).isRated)
         assertTrue("TITLE" in api.fails("list_items", """{"sort":"foo"}"""))
     }
 
@@ -269,6 +275,13 @@ class AgentApiTest {
         file("Da/b.mp3")
         assertTrue("Benutzer nicht gefunden" in api.fails("set_folder_access", """{"path":"Da","userIds":[55]}"""))
         assertEquals("Da sehen jetzt nur noch: Admins.", api.call("set_folder_access", """{"path":"Da"}"""))
+        // Andere Schreibweisen treffen denselben Ordner.
+        val guest = users.create("gast", "zehn-zeichen-lang", isAdmin = false)
+        listOf("Da/", "Da\\\\", "//Da").forEach {
+            api.call("remove_folder_access", """{"path":"Da"}""")
+            api.call("set_folder_access", """{"path":"$it"}""")
+            assertEquals(listOf("Da"), FolderAccessStore(db).viewer(guest).hiddenFolders, it)
+        }
         assertTrue("Keine Regel" in api.fails("remove_folder_access", """{"path":"Dax"}"""))
     }
 
@@ -327,6 +340,8 @@ class AgentApiTest {
         FolderAccessStore(db).set(de.axelcypher.asmr.api.FolderAccessDto("Geheim", listOf("vip")))
         val token = users.createSession(users.create("gast", "zehn-zeichen-lang", isAdmin = false).id)
         assertEquals("Nur für Admins", api.fails("delete_item", """{"itemId":$id}""", token))
+        val image = """{"name":"x","image":{"download_url":"http://127.0.0.1/x","file_id":"1"}}"""
+        assertEquals("Nur für Admins", api.fails("set_creator_avatar", image, token))
         assertEquals("Nur für Admins", api.fails("create_upload_link", """{"fileName":"a.mp3"}""", token))
         listOf("get_item", "listen_item", "create_media_link").forEach {
             assertEquals("Nicht gefunden", api.fails(it, """{"itemId":$id}""", token))
@@ -412,7 +427,57 @@ class AgentApiTest {
 
         val long = "雨".repeat(110)
         val data = Base64.getEncoder().encodeToString("inhalt".toByteArray())
-        api.call("upload_clip", """{"fileName":"$long.mp3","dataBase64":"$data"}""")
+        val item = ApiJson.decodeFromString<ItemDto>(
+            api.call("upload_clip", """{"fileName":"$long.mp3","description":"rain sounds","dataBase64":"$data"}"""),
+        )
+        assertEquals(listOf(null, mapOf("Rain" to 5), false), listOf(item.creator, item.levels, item.isRated))
+    }
+
+    @Test
+    fun `verschieben laesst gleichnamige dateien in ruhe`() = api { api ->
+        val mp3 = api.scanned("A/regen.mp3")
+        val wav = api.scanned("B/regen.wav")
+        api.call("update_item", """{"itemId":$mp3,"title":"MP3"}""")
+        api.call("update_item", """{"itemId":$wav,"title":"WAV"}""")
+        assertTrue("gibt es schon" in api.fails("move_items", """{"itemIds":[$wav],"folder":"A"}"""))
+        assertEquals("MP3", Sidecars.read(media.resolve("A/regen.mp3"))!!.title)
+
+        // Von Hand danebengelegt: die gemeinsame Metadaten-Datei bleibt beim Löschen des einen.
+        val other = api.scanned("A/regen.wav")
+        api.call("delete_item", """{"itemId":$other}""")
+        assertEquals("MP3", Sidecars.read(media.resolve("A/regen.mp3"))!!.title)
+    }
+
+    @Test
+    fun `fehler beim schreiben aendert nichts`() = api { api ->
+        val id = api.scanned("a.mp3")
+        media.resolve("a.asmr.json.tmp").createDirectories()
+        assertTrue("Speichern" in api.fails("update_item", """{"itemId":$id,"title":"neu","levels":{"Rain":3}}"""))
+        assertEquals(listOf("a", emptyMap<String, Int>(), false), api.item(id).let { listOf(it.title, it.levels, it.isRated) })
+    }
+
+    @Test
+    fun `neu vergebene ids erben nichts`() = api { api ->
+        api.scanned("Da/a.mp3")
+        val bob = users.create("bob", "zehn-zeichen-lang", isAdmin = false)
+        api.call("set_folder_access", """{"path":"Da","userIds":[${bob.id}]}""")
+        api.call("delete_user", """{"userId":${bob.id}}""")
+        val carol = users.create("carol", "zehn-zeichen-lang", isAdmin = false)
+        assertEquals(bob.id, carol.id)
+        assertEquals(listOf("Da"), FolderAccessStore(db).viewer(carol).hiddenFolders)
+
+        val old = api.scanned("x.mp3")
+        val link = ApiJson.decodeFromString<LinkDto>(api.call("create_media_link", """{"itemId":$old}""")).url.removePrefix("https://asmr.example")
+        items.delete(old)
+        delay(5)
+        media.resolve("x.mp3").toFile().delete()
+        assertEquals(old, api.scanned("y.mp3"))
+        assertEquals(HttpStatusCode.NotFound, api.http.get(link).status)
+
+        users.delete(carol.id)
+        users.delete(users.byUsername("agent")!!.id)
+        users.create("dora", "zehn-zeichen-lang", isAdmin = false)
+        assertEquals(HttpStatusCode.Unauthorized, api.rpc("{}").status)
     }
 
     @Test
