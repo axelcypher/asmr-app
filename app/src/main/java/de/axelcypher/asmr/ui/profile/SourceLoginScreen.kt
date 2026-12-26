@@ -30,6 +30,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -141,7 +142,11 @@ fun SourceLoginScreen(
                 SessionResult.Accepted -> return@LaunchedEffect onClose()
                 is SessionResult.Refused -> {
                     refused += session
-                    launch { messages.showSnackbar(result.message, duration = SnackbarDuration.Long) }
+                    launch {
+                        // Die Seite bleibt sonst angemeldet und zeigt keine Anmeldung mehr an.
+                        val answer = messages.showSnackbar(result.message, "Neu anmelden", withDismissAction = true, SnackbarDuration.Indefinite)
+                        if (answer == SnackbarResult.ActionPerformed) login.start()
+                    }
                 }
                 SessionResult.Unreachable -> {
                     launch { messages.showSnackbar("Dein Server ist gerade nicht erreichbar, neuer Versuch gleich", duration = SnackbarDuration.Long) }
@@ -228,6 +233,7 @@ private class SourceLogin(
 
     /** Beginnt immer ohne alte Anmeldung, sonst käme ein vorher getrenntes Konto von selbst wieder. */
     fun start() = forget {
+        fanslyHeader = null
         if (!closed) view.loadUrl(if (provider == SourceProvider.PATREON) "https://www.patreon.com/login" else "https://fansly.com/")
     }
 
@@ -274,7 +280,7 @@ private class SourceLogin(
          * Hintergrund der Seite, das Ergebnis liest der nächste Aufruf.
          */
         const val PATREON_LOGGED_IN =
-            "(function(){var w=window;if(!w.__asmrBusy){w.__asmrBusy=true;" +
+            "(function(){var w=window;if(!w.__asmrBusy&&!(Date.now()-w.__asmrAt<5000)){w.__asmrBusy=true;w.__asmrAt=Date.now();" +
                 "fetch('/api/current_user?json-api-version=1.0',{credentials:'include'})" +
                 ".then(function(r){return r.ok?r.json():null})" +
                 ".then(function(d){w.__asmrIn=!!(d&&d.data&&d.data.id);w.__asmrBusy=false})" +

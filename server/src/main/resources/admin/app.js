@@ -929,7 +929,7 @@ function sourcesBox(accounts, after) {
         h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('button', {
           onclick: async () => {
             const session = prompt(`${name}: ${hint} einfügen`);
-            if (session && await run(() => api(`/sources/${a.provider}`, { method: 'PUT', body: { session } }), `${name} verbunden`) !== undefined) after();
+            if (session && await run(() => api(`/sources/${a.provider}`, { method: 'PUT', body: { session } }), `Anmeldung bei ${name} gespeichert`) !== undefined) after();
           },
         }, a.expired ? 'Neue Sitzung einfügen' : 'Sitzung einfügen'),
         a.connected && h('button', {

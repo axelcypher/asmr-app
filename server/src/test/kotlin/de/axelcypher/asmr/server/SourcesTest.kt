@@ -115,6 +115,8 @@ class SourcesTest {
         assertEquals("123", SubscriptionPost.parse("https://www.patreon.com/posts/rain-sounds-123?utm=1")?.id)
         assertEquals("123", SubscriptionPost.parse("https://patreon.com/creator/posts/123")?.id)
         assertEquals("456", SubscriptionPost.parse("https://fansly.com/post/456")?.id)
+        assertEquals("123", SubscriptionPost.parse("https://www.patreon.com/cw/creator/posts/rain-123")?.id)
+        assertEquals("456", SubscriptionPost.parse("fansly.com/post/456")?.id)
         assertNull(SubscriptionPost.parse("https://fansly.com/creator/posts"))
         assertNull(SubscriptionPost.parse("https://evil.example/patreon.com/posts/1"))
         assertNull(SubscriptionPost.parse("https://patreon.com.evil.example/posts/1"))
@@ -197,6 +199,47 @@ class SourcesTest {
     }
 
     @Test
+    fun `kein clip geht still verloren`() = runBlocking {
+        sources.connect(patreon, "abc")
+        fun old(i: Int) = """{"type":"attachment","filename":"a","hash":"","file":{"url":"https://www.patreon.com/file?h=5&i=$i"}}"""
+        val result = fake(
+            listOf(
+                json("post.json", """{"id":5,"title":"Rain"}"""),
+                tone("001.m4a"), json("001.m4a.json", old(1)),
+                tone("002.m4a"), json("002.m4a.json", old(2)),
+                tone("003.m4a"), json("003.m4a.json", old(2)),
+                "ffmpeg -v quiet -f lavfi -i sine=d=1 -c:a pcm_s16le 004.avi", json("004.avi.json", old(4)),
+                "echo kaputt > 005.mp3", json("005.mp3.json", old(5)),
+                "ffmpeg -v quiet -f lavfi -i anullsrc=d=1 -t 1 -c:a aac 006.m4a", json("006.m4a.json", old(6)),
+            ).joinToString("\n"),
+        ).download("https://www.patreon.com/posts/5", work())
+        assertEquals(4, result.clips.map { it.info.id }.distinct().size)
+        assertEquals("1 Datei ist defekt oder in einem unbekannten Format. 1 Datei ohne Ton ausgelassen", result.note)
+    }
+
+    @Test
+    fun `oeffentlicher beitrag bestaetigt keine patreon sitzung`() = runBlocking {
+        state = SessionState.Unknown
+        sources.connect(patreon, "abc")
+        suspend fun import(post: String) =
+            fake(listOf(json("post.json", post), tone("001.m4a"), json("001.m4a.json", "{}")).joinToString("\n"))
+                .download("https://www.patreon.com/posts/5", work())
+        import("""{"id":5,"title":"Rain","min_cents_pledged_to_view":0}""")
+        assertFalse(sources.status(patreon).verified)
+        state = SessionState.Rejected
+        import("""{"id":5,"title":"Rain"}""")
+        assertTrue(sources.status(patreon).expired)
+        import("""{"id":5,"title":"Rain","min_cents_pledged_to_view":500}""")
+        assertFalse(sources.status(patreon).expired)
+    }
+
+    @Test
+    fun `dateinamen bleiben kurz genug`() {
+        assertEquals(60, ImportWorker.safeName("雨".repeat(110)).length)
+        assertEquals("a".repeat(119), ImportWorker.safeName("a".repeat(119) + "🌧"))
+    }
+
+    @Test
     fun `gute clips bleiben, wenn einer scheitert`() = runBlocking {
         sources.connect(patreon, "abc")
         val result = fake(
@@ -234,7 +277,9 @@ class SourcesTest {
         state = SessionState.Unknown
         assertFailsWith<LibraryException> { sources.connect(patreon, "vielleicht") }
         assertEquals("gut", sources.session(patreon))
-        sources.markExpired(patreon)
+        sources.markExpired(patreon, "alt")
+        assertFalse(sources.status(patreon).expired)
+        sources.markExpired(patreon, "gut")
         assertFalse(sources.connect(patreon, "vielleicht").verified)
         sources.markWorking(patreon, "vielleicht")
         assertTrue(sources.status(patreon).verified)

@@ -13,11 +13,14 @@ data class SubscriptionPost(val provider: SourceProvider, val id: String) {
         }
 
     companion object {
-        private val PATREON_POST = Regex("^/(?:[^/]+/)?posts/(?:[^/]*-)?(\\d+)/?$")
+        private val PATREON_POST = Regex("^/(?:cw?/)?(?:[^/]+/)?posts/(?:[^/]*-)?(\\d+)/?$")
         private val FANSLY_POST = Regex("^/post/(\\d+)/?$")
 
+        /** Von Hand getippte Adressen kommen oft ohne https. */
+        private fun absolute(url: String) = url.trim().let { if ("://" in it) it else "https://$it" }
+
         fun providerOf(url: String): SourceProvider? {
-            val host = runCatching { Url(url).host.lowercase().removePrefix("www.").removePrefix("m.") }.getOrNull()
+            val host = runCatching { Url(absolute(url)).host.lowercase().removePrefix("www.").removePrefix("m.") }.getOrNull()
             return when (host) {
                 "patreon.com" -> SourceProvider.PATREON
                 "fansly.com" -> SourceProvider.FANSLY
@@ -29,7 +32,7 @@ data class SubscriptionPost(val provider: SourceProvider, val id: String) {
         fun parse(url: String): SubscriptionPost? {
             val provider = providerOf(url) ?: return null
             val pattern = if (provider == SourceProvider.PATREON) PATREON_POST else FANSLY_POST
-            return pattern.find(Url(url).encodedPath)?.let { SubscriptionPost(provider, it.groupValues[1]) }
+            return pattern.find(Url(absolute(url)).encodedPath)?.let { SubscriptionPost(provider, it.groupValues[1]) }
         }
     }
 }

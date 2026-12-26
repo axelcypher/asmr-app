@@ -42,6 +42,8 @@ class SourceAccounts(
         }
         val current = status(provider)
         if (result == SessionState.Unknown && current.verified && !current.expired) {
+            // Dieselbe noch einmal, etwa weil die erste Antwort nicht bei der App ankam.
+            if (session == session(provider)) return current
             // Eine funktionierende Sitzung nicht gegen eine tauschen, die vielleicht falsch ist.
             throw LibraryException("${provider.label} hat die neue Sitzung nicht bestätigt, die bisherige bleibt. Zum Ersetzen erst trennen")
         }
@@ -63,22 +65,26 @@ class SourceAccounts(
             ?.let { store.setWorking(provider, it.secret) }
     }
 
-    /** Die Seite hat die Sitzung beim Laden mit 401 abgelehnt. */
-    suspend fun markExpired(provider: SourceProvider) {
-        store.get(provider)?.let { store.setExpired(provider, it.secret, true) }
+    /** Die Seite hat [session] beim Laden mit 401 abgelehnt; eine inzwischen neu verbundene bleibt gültig. */
+    suspend fun markExpired(provider: SourceProvider, session: String) {
+        store.get(provider)?.takeIf { box.open(it.secret, provider.name) == session }
+            ?.let { store.setExpired(provider, it.secret, true) }
+    }
+
+    /** Holt die Prüfung nach, wenn der Stand unklar ist; ein öffentlicher Beitrag lädt auch ohne gültige Sitzung. */
+    suspend fun confirm(provider: SourceProvider) {
+        if (status(provider).let { it.connected && (it.expired || !it.verified) }) recheckExpired(provider)
     }
 
     /** Nach einem verweigerten Zugriff: true, wenn die Sitzung abgelaufen ist (und nicht bloß das Abo fehlt). */
     suspend fun recheckExpired(provider: SourceProvider): Boolean {
         val record = store.get(provider) ?: return false
         val session = box.open(record.secret, provider.name) ?: return true
-        val expired = when (check.check(provider, session)) {
-            SessionState.Rejected -> true
-            is SessionState.Valid -> false
-            SessionState.Unknown -> return record.expired
+        return when (check.check(provider, session)) {
+            SessionState.Rejected -> true.also { store.setExpired(provider, record.secret, true) }
+            is SessionState.Valid -> false.also { store.setWorking(provider, record.secret) }
+            SessionState.Unknown -> record.expired
         }
-        store.setExpired(provider, record.secret, expired)
-        return expired
     }
 
     companion object {

@@ -112,8 +112,12 @@ class ImportWorker(
      */
     private fun move(source: Path, target: Path): Path {
         val temp = target.resolveSibling(".import.part")
-        Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
-        return Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+        try {
+            Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
+            return Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temp)
+        }
     }
 
     private fun relativePath(file: Path) = file.relativeTo(mediaDir).toString().replace('\\', '/')
@@ -121,7 +125,23 @@ class ImportWorker(
     companion object {
         private val UNSAFE = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
 
+        /** Dateisysteme begrenzen Namen auf 255 Bytes, nicht Zeichen; dazu kommen noch Kennung und Endung. */
+        private const val MAX_NAME_BYTES = 180
+
         fun safeName(value: String): String =
-            value.replace(UNSAFE, "_").trim().trim('.').take(120).ifEmpty { "_" }
+            shortened(value.replace(UNSAFE, "_").trim().trim('.')).ifEmpty { "_" }
+
+        /** Kürzt nur zwischen ganzen Zeichen, ein halbes Emoji ergäbe einen ungültigen Dateinamen. */
+        private fun shortened(name: String): String {
+            var end = 0
+            var bytes = 0
+            while (end < name.length) {
+                val next = name.offsetByCodePoints(end, 1)
+                bytes += name.substring(end, next).toByteArray().size
+                if (next > 120 || bytes > MAX_NAME_BYTES) break
+                end = next
+            }
+            return name.substring(0, end)
+        }
     }
 }

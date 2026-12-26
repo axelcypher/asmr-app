@@ -71,16 +71,16 @@ class GalleryDlDownloader(
         )
         val reason = if (result.exitCode != 0) errorLine(result.output, session) else null
         if (reason != null && "401 Unauthorized" in reason && session != null) {
-            accounts.markExpired(provider)
+            accounts.markExpired(provider, session)
             throw DownloadException(accessMessage(provider))
         }
         val meta = dir.resolve(POST_FILE).takeIf { it.exists() }?.let { ApiJson.parseToJsonElement(it.readText()) }
         if (meta == null) {
             throw DownloadException(
-                when {
-                    reason == null || "NotFoundError" in reason -> "${provider.label} kennt diesen Beitrag nicht (gelöscht oder nicht sichtbar)"
-                    "'403 " in reason -> "${accessMessage(provider)} ($reason)"
-                    else -> reason
+                if (reason == null || "NotFoundError" in reason) {
+                    "${provider.label} kennt diesen Beitrag nicht (gelöscht oder nicht sichtbar)"
+                } else {
+                    httpMessage(provider, reason) ?: reason
                 },
             )
         }
@@ -122,19 +122,25 @@ class GalleryDlDownloader(
                     locked > 0 -> accessMessage(provider)
                     reason != null -> reason
                     failed > 0 -> "Die Clips des Beitrags ließen sich nicht laden"
+                    found.unreadable > 0 -> "Die Dateien des Beitrags sind defekt oder in einem unbekannten Format"
                     found.silent > 0 -> "Der Beitrag enthält nur Videos ohne Ton"
                     inventory.hasArchive -> "Der Beitrag enthält nur ein Archiv (z.B. ZIP), das der Server nicht entpackt"
                     else -> "Der Beitrag enthält weder Audio noch Video"
                 },
             )
         }
-        if (session != null) accounts.markWorking(provider, session)
+        if (session != null) {
+            // Fansly lädt mit ungültiger Sitzung gar nichts, bei Patreon beweist erst ein bezahlter Beitrag etwas.
+            val proven = provider == SourceProvider.FANSLY || (meta["min_cents_pledged_to_view"].text()?.toDoubleOrNull() ?: 0.0) > 0
+            if (proven) accounts.markWorking(provider, session) else accounts.confirm(provider)
+        }
         val expired = locked > 0 && accounts.recheckExpired(provider)
         val notes = listOfNotNull(
             count(locked, "1 Clip fehlt", "$locked Clips fehlen")
                 ?.plus(if (expired) ": die Anmeldung ist abgelaufen" else ": für dein Konto nicht freigeschaltet"),
             count(failed, "1 Clip ließ sich nicht laden", "$failed Clips ließen sich nicht laden")?.plus(", bitte noch einmal importieren"),
             "Das eingebettete Video ließ sich nicht laden".takeIf { embedFailed },
+            count(found.unreadable, "1 Datei ist", "${found.unreadable} Dateien sind")?.plus(" defekt oder in einem unbekannten Format"),
             count(found.silent, "1 Datei ohne Ton ausgelassen", "${found.silent} Dateien ohne Ton ausgelassen"),
             reason?.takeIf { failed == 0 }?.let { "Vielleicht unvollständig: $it" },
         )
@@ -181,8 +187,8 @@ class GalleryDlDownloader(
         putJsonObject("cache") { put("file", ":memory:") }
     }
 
-    /** [clips] mit Ton; [silent] zählt Dateien ohne Tonspur, die wegfallen. */
-    private class Found(val clips: List<Download>, val silent: Int, val mediaIds: Set<String>)
+    /** [clips] mit Ton; [silent] zählt Dateien ohne hörbaren Ton, [unreadable] solche, die ffmpeg nicht versteht. */
+    private class Found(val clips: List<Download>, val silent: Int, val unreadable: Int, val mediaIds: Set<String>)
 
     private fun collect(post: SubscriptionPost, meta: JsonElement, dir: Path, inventory: PostInventory): Found {
         val files = dir.listDirectoryEntries().filter { it.extension !in setOf("json", "part", "ytdl") }.sortedBy { it.name }
@@ -194,11 +200,21 @@ class GalleryDlDownloader(
         val postCover = images.firstNotNullOfOrNull { (file, _) -> toJpeg(file, dir.resolve("cover.jpg")) }
         val base = postInfo(post, meta)
         val mediaIds = mutableSetOf<String>()
+        val fileIds = mutableMapOf<String, Int>()
+        var silent = 0
+        var unreadable = 0
         val clips = media.mapNotNull { (source, info) ->
             val mediaId = info["file"]["id"].text()?.let { inventory.mediaIdByFile[it] ?: it }
             mediaId?.let(mediaIds::add)
-            val audio = extractAudio(source) ?: return@mapNotNull null
+            val audio = when (val sound = extractAudio(source)) {
+                is Sound.Found -> sound.file
+                Sound.Silent -> null.also { silent++ }
+                Sound.Unreadable -> null.also { unreadable++ }
+            } ?: return@mapNotNull null
             val name = source.nameWithoutExtension
+            val fileId = (if (post.provider == SourceProvider.FANSLY) mediaId else patreonFileId(info)) ?: name
+            // Zwei Dateien mit derselben Kennung wären sonst ein Clip, und einer ginge still verloren.
+            val copy = fileIds.merge(fileId, 1, Int::plus)
             val cover = dir.resolve("cover-$name.jpg").takeIf {
                 if (postCover != null) {
                     // Jeder Track bekommt sein eigenes Bild, der Import verschiebt die Datei.
@@ -211,13 +227,13 @@ class GalleryDlDownloader(
             Download(
                 audio, cover,
                 base.copy(
-                    id = "${post.id}-${if (post.provider == SourceProvider.FANSLY) mediaId ?: name else patreonFileId(info) ?: name}",
+                    id = "${post.id}-$fileId" + if (copy == 1) "" else "-$copy",
                     title = listOfNotNull(base.title, clipName(info)).joinToString(" – "),
                     durationSeconds = probe.probe(audio)?.durationSeconds,
                 ),
             )
         }
-        return Found(clips, media.size - clips.size, mediaIds)
+        return Found(clips, silent, unreadable, mediaIds)
     }
 
     /** Unterscheidet gleichnamige Clips eines Beitrags. */
@@ -235,7 +251,12 @@ class GalleryDlDownloader(
     /** Kennung der Datei, an der ein zweiter Import den Clip wiedererkennt, egal an welcher Stelle er steht. */
     private fun patreonFileId(info: JsonElement): String? = info["hash"].text()?.take(12)
         ?: info["file"]["media_id"].text()
-        ?: (info["file"]["url"].text() ?: info["file"]["download_url"].text())?.let { sha256Hex(it.substringBefore('?')).take(12) }
+        ?: info["file"]["data"]["id"].text()
+        ?: (info["file"]["url"].text() ?: info["file"]["download_url"].text())?.let { sha256Hex(stableUrl(it)).take(12) }
+
+    /** Ohne Signatur und Ablaufzeit. Alte Anhänge (`/file?h=…&i=…`) unterscheiden sich nur in diesen beiden Werten. */
+    private fun stableUrl(url: String): String =
+        url.substringBefore('?') + url.substringAfter('?', "").split('&').filter { it.startsWith("h=") || it.startsWith("i=") }.sorted().joinToString("&")
 
     /** Anhänge bei Patreon tragen oft den eigentlichen Namen der Variante, z.B. "No Talking.mp3". */
     private fun clipName(info: JsonElement): String? =
@@ -284,27 +305,43 @@ class GalleryDlDownloader(
 
     private fun isImage(name: String) = name.substringAfterLast('.').lowercase() in IMAGE_EXTENSIONS
 
-    /** Audiospur ohne Neukodierung, wo der Container es zulässt; null, wenn die Datei keinen Ton hat. */
-    private fun extractAudio(file: Path): Path? {
+    private sealed interface Sound {
+        class Found(val file: Path) : Sound
+        data object Silent : Sound
+        data object Unreadable : Sound
+    }
+
+    /** Audiospur ohne Neukodierung, wo der Container es zulässt. */
+    private fun extractAudio(file: Path): Sound {
         val codec = runMedia(
             listOf(
-                "ffprobe", "-v", "quiet", "-format_whitelist", MEDIA_FORMATS, "-select_streams", "a:0",
+                "ffprobe", "-v", "quiet", "-format_whitelist", IMPORT_FORMATS, "-select_streams", "a:0",
                 "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", file.toString(),
             ),
             PROBE_SECONDS,
-        ).output?.decodeToString()?.trim()?.ifEmpty { null } ?: return null
-        if (file.extension.lowercase() in LibraryScanner.AUDIO_EXTENSIONS) return file
+        ).output?.decodeToString()?.trim() ?: return Sound.Unreadable
+        if (codec.isEmpty() || !audible(file)) return Sound.Silent
+        if (file.extension.lowercase() in LibraryScanner.AUDIO_EXTENSIONS) return Sound.Found(file)
 
         val container = AUDIO_CONTAINERS[codec]
         val target = file.resolveSibling("${file.nameWithoutExtension}-audio.${container ?: "m4a"}")
         val codecOptions = if (container != null) listOf("-c:a", "copy") else listOf("-c:a", "aac", "-b:a", "256k")
         runMedia(
-            listOf("ffmpeg", "-v", "quiet", "-y", "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), "-map", "0:a:0", "-vn") +
+            listOf("ffmpeg", "-v", "quiet", "-y", "-format_whitelist", IMPORT_FORMATS, "-i", file.toString(), "-map", "0:a:0", "-vn") +
                 codecOptions + target.toString(),
             CONVERT_SECONDS,
-        ).output ?: throw DownloadException("Der Ton aus ${file.name} ließ sich nicht herauslösen")
-        return target
+        ).output ?: return Sound.Unreadable
+        return Sound.Found(target)
     }
+
+    /** Stumme Videos tragen oft eine leere Tonspur. Bricht beim ersten hörbaren Ton ab; im Zweifel gilt die Datei als hörbar. */
+    private fun audible(file: Path): Boolean = runMedia(
+        listOf(
+            "ffmpeg", "-v", "quiet", "-format_whitelist", IMPORT_FORMATS, "-i", file.toString(), "-map", "0:a:0",
+            "-af", "silenceremove=start_periods=1:start_threshold=-80dB", "-t", "0.1", "-f", "s16le", "pipe:1",
+        ),
+        CONVERT_SECONDS,
+    ).output?.isNotEmpty() ?: true
 
     private fun toJpeg(image: Path, target: Path): Path? {
         runMedia(
@@ -312,6 +349,17 @@ class GalleryDlDownloader(
             PROBE_SECONDS,
         ).output
         return target.takeIf { it.exists() && it.fileSize() > 0 }
+    }
+
+    /** Verständlicher Text zu einem HTTP-Fehler der Seite; null, wenn [reason] keiner ist. */
+    private suspend fun httpMessage(provider: SourceProvider, reason: String): String? {
+        val code = HTTP_ERROR.find(reason)?.groupValues?.get(1)?.toInt() ?: return null
+        return when {
+            code == 403 && (!accounts.isConnected(provider) || accounts.recheckExpired(provider)) -> accessMessage(provider)
+            code == 403 -> "${provider.label} hat den Abruf verweigert: kein Zugriff für dein Konto, oder die Seite hält den Server für einen Bot"
+            code == 429 || code >= 500 -> "${provider.label} antwortet gerade nicht richtig (Fehler $code), bitte später noch einmal"
+            else -> null
+        }
     }
 
     private suspend fun accessMessage(provider: SourceProvider): String {
@@ -327,6 +375,7 @@ class GalleryDlDownloader(
         private const val POST_FILE = "post.json"
         private const val PROBE_SECONDS = 60L
         private const val CONVERT_SECONDS = 1800L
+        private const val IMPORT_FORMATS = "$MEDIA_FORMATS,avi,asf,flv,aiff"
         private const val IMAGE_FORMATS = "image2,jpeg_pipe,png_pipe,webp_pipe,gif,gif_pipe,mov"
         private const val MAX_TITLE = 100
 
@@ -337,6 +386,7 @@ class GalleryDlDownloader(
             mapOf("aac" to "m4a", "alac" to "m4a", "mp3" to "mp3", "opus" to "opus", "vorbis" to "ogg", "flac" to "flac")
 
         private const val PATREON_REFERER = "https://www.patreon.com/"
+        private val HTTP_ERROR = Regex("'(\\d{3}) ")
         private val FAILED_FILE = Regex("Failed to download (\\S+)")
         private val VIMEO = Regex("^https://(?:www\\.)?vimeo\\.com/(\\d+)(?:/([\\da-f]+))?")
         private val EMBED_SITE = Regex("^https://(?:[\\w-]+\\.)*(?:youtube\\.com|youtu\\.be|vimeo\\.com|soundcloud\\.com|bandcamp\\.com|dailymotion\\.com|streamable\\.com|vids\\.io)/")
@@ -350,7 +400,9 @@ class GalleryDlDownloader(
             val errors = output.lines().filter { "[error]" in it }.map { it.substringAfter("[error]").trim() }
             // "Failed to download 001.mp4" steht zuletzt, der Grund davor.
             val line = (errors.lastOrNull { !it.startsWith("Failed to download") } ?: errors.lastOrNull())
-                ?: output.trim().takeLast(500).ifEmpty { "gallery-dl ist ohne Meldung gescheitert" }
+                // Übrig bleibt etwa ein Absturz; die Zeilen mit Pfaden sind bloß geladene Dateien.
+                ?: output.lines().map { it.trim() }.lastOrNull { it.isNotEmpty() && !it.startsWith("/") && !it.startsWith("#") }
+                ?: "gallery-dl hat einen Fehler ohne Grund gemeldet"
             return line.let { if (session != null) it.replace(session, "***") else it }
                 .replace(Regex("\\?[^\\s'\")]+"), "?…").trim().take(500)
         }

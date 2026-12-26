@@ -421,6 +421,9 @@ class LibraryViewModel(
                 finished.filter { it.status == ImportStatus.FAILED }.forEach {
                     messageChannel.send("Import fehlgeschlagen: ${it.error ?: it.url}")
                 }
+                finished.filter { it.status == ImportStatus.DONE }.mapNotNull { it.error }.forEach {
+                    messageChannel.send("Import fertig. $it")
+                }
                 if (_state.value.runningImports == 0) break
                 delay(IMPORT_POLL_MS)
             }
