@@ -32,16 +32,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.axelcypher.asmr.BuildConfig
-import de.axelcypher.asmr.api.SourceProvider
 import de.axelcypher.asmr.api.UserDto
 import de.axelcypher.asmr.ui.AppIcons
 import kotlinx.coroutines.launch
@@ -56,15 +56,10 @@ fun ProfileScreen(viewModel: ProfileViewModel, onClose: () -> Unit) {
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     BackHandler(onBack = onClose)
 
-    var connecting by rememberSaveable { mutableStateOf<SourceProvider?>(null) }
-    connecting?.let { provider ->
-        SourceLoginScreen(
-            provider,
-            messages = snackbar,
-            onSession = { viewModel.connectSource(provider, it) },
-            onClose = { connecting = null },
-        )
-        return
+    val context = LocalContext.current
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refresh()
+        onPauseOrDispose {}
     }
 
     Scaffold(
@@ -93,7 +88,7 @@ fun ProfileScreen(viewModel: ProfileViewModel, onClose: () -> Unit) {
                 )
                 PasswordCard(hasPassword = me.hasPassword, busy = state.isBusy, onChange = viewModel::changePassword)
                 if (state.sources.isNotEmpty()) {
-                    SourcesSection(state.sources, state.isBusy, onConnect = { connecting = it }, onDisconnect = viewModel::disconnectSource)
+                    SourcesSection(state.sources, state.isBusy, onConnect = { context.startActivity(SourceLoginActivity.intent(context, it)) }, onDisconnect = viewModel::disconnectSource)
                 }
                 if (me.isAdmin) AdminCard(me, state.users, state.isBusy, viewModel)
             }

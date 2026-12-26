@@ -201,7 +201,8 @@ class Database private constructor(private val connection: Connection) {
                 secret TEXT NOT NULL,
                 account TEXT,
                 connected_at INTEGER NOT NULL,
-                expired INTEGER NOT NULL DEFAULT 0
+                expired INTEGER NOT NULL DEFAULT 0,
+                verified INTEGER NOT NULL DEFAULT 0
             )
             """,
         )

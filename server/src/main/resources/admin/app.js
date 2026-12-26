@@ -921,8 +921,9 @@ function sourcesBox(accounts, after) {
     accounts.map((a) => {
       const { name, hint } = SOURCES[a.provider];
       const status = !a.connected ? 'Nicht verbunden'
-        : a.expired ? 'Abgelaufen, bitte neu verbinden'
-          : `Verbunden${a.account ? ` als ${a.account}` : ''} seit ${new Date(a.connectedAt).toLocaleDateString('de-DE')}`;
+        : a.expired ? 'Abgelaufen, bitte in der App neu verbinden'
+          : !a.verified ? 'Gespeichert, aber noch nicht bestätigt. Ob die Sitzung gilt, zeigt der erste Import'
+            : `Verbunden${a.account ? ` als ${a.account}` : ''} seit ${new Date(a.connectedAt).toLocaleDateString('de-DE')}`;
       return h('div', { class: 'row' },
         h('div', { class: 'grow' }, name, h('div', { class: 'small muted', style: a.expired ? { color: 'var(--danger)' } : {} }, status)),
         h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('button', {
@@ -930,7 +931,7 @@ function sourcesBox(accounts, after) {
             const session = prompt(`${name}: ${hint} einfügen`);
             if (session && await run(() => api(`/sources/${a.provider}`, { method: 'PUT', body: { session } }), `${name} verbunden`) !== undefined) after();
           },
-        }, 'Einfügen'),
+        }, a.expired ? 'Neue Sitzung einfügen' : 'Sitzung einfügen'),
         a.connected && h('button', {
           class: 'danger',
           onclick: async () => {
@@ -947,7 +948,7 @@ async function renderImports(el) {
     h('h1', {}, 'Importe'),
     importForm(() => renderImports(el)),
     sources && sourcesBox(sources, () => renderImports(el)),
-    h('div', { class: 'card', style: { marginTop: '16px' } }, h('table', {},
+    h('div', { class: 'card import-list', style: { marginTop: '16px' } }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'URL'), h('th', {}, 'Status'), h('th', {}, 'Gestartet'))),
       h('tbody', {}, jobs.map((j) => h('tr', {},
         h('td', { class: 'small' }, h('a', { href: j.url, target: '_blank', rel: 'noreferrer' }, j.url)),

@@ -138,6 +138,8 @@ data class SourceAccountDto(
     val connectedAt: Long? = null,
     /** Die Seite hat die Sitzung zuletzt abgelehnt: neu verbinden. */
     val expired: Boolean = false,
+    /** Falsch, solange die Seite die Sitzung weder bestätigt noch einen Import damit erlaubt hat. */
+    val verified: Boolean = false,
 )
 
 /** [session]: bei Patreon das Cookie `session_id`, bei Fansly der Header `authorization`. */

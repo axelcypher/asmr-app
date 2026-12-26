@@ -1,7 +1,10 @@
 package de.axelcypher.asmr.ui.profile
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -9,7 +12,10 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,8 +27,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -36,13 +44,67 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import de.axelcypher.asmr.AsmrApp
 import de.axelcypher.asmr.api.SourceProvider
+import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.ui.AppIcons
+import de.axelcypher.asmr.ui.theme.AsmrTheme
+import io.ktor.client.plugins.ClientRequestException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 private const val POLL_MILLIS = 1500L
+private const val RETRY_MILLIS = 10_000L
+
+/** Was der Server zu einer Sitzung sagt. */
+sealed interface SessionResult {
+    data object Accepted : SessionResult
+    data class Refused(val message: String) : SessionResult
+
+    /** Nicht beim Server angekommen; später noch einmal. */
+    data object Unreachable : SessionResult
+}
+
+/**
+ * Eigenes Fenster für die Anmeldung: Drehen und ein Wechsel zum Mailprogramm lassen die Seite stehen
+ * (siehe configChanges im Manifest), und die untere Leiste der App kann sie nicht verwerfen.
+ */
+class SourceLoginActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val provider = SourceProvider.entries.firstOrNull { it.name == intent.getStringExtra(PROVIDER) } ?: return finish()
+        val client = (application as AsmrApp).container.asmrClient
+        setContent {
+            AsmrTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    SourceLoginScreen(provider, onSession = { client.sendSession(provider, it) }, onClose = ::finish)
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val PROVIDER = "provider"
+
+        fun intent(context: Context, provider: SourceProvider): Intent =
+            Intent(context, SourceLoginActivity::class.java).putExtra(PROVIDER, provider.name)
+    }
+}
+
+private suspend fun AsmrClient.sendSession(provider: SourceProvider, session: String): SessionResult = try {
+    connectSource(provider, session)
+    SessionResult.Accepted
+} catch (e: CancellationException) {
+    throw e
+} catch (e: ClientRequestException) {
+    SessionResult.Refused(serverMessage(e))
+} catch (_: Exception) {
+    SessionResult.Unreachable
+}
 
 /**
  * Die echte Anmeldeseite von [provider]. Sobald dort ein Konto angemeldet ist, geht die Sitzung an
@@ -52,11 +114,11 @@ private const val POLL_MILLIS = 1500L
 @Composable
 fun SourceLoginScreen(
     provider: SourceProvider,
-    messages: SnackbarHostState,
-    onSession: suspend (String) -> Boolean,
+    onSession: suspend (String) -> SessionResult,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val messages = remember { SnackbarHostState() }
     var host by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var sending by remember { mutableStateOf(false) }
@@ -73,10 +135,19 @@ fun SourceLoginScreen(
             delay(POLL_MILLIS)
             val session = login.session()?.takeIf { it !in refused } ?: continue
             sending = true
-            val accepted = onSession(session)
+            val result = onSession(session)
             sending = false
-            if (accepted) return@LaunchedEffect onClose()
-            refused += session
+            when (result) {
+                SessionResult.Accepted -> return@LaunchedEffect onClose()
+                is SessionResult.Refused -> {
+                    refused += session
+                    launch { messages.showSnackbar(result.message, duration = SnackbarDuration.Long) }
+                }
+                SessionResult.Unreachable -> {
+                    launch { messages.showSnackbar("Dein Server ist gerade nicht erreichbar, neuer Versuch gleich", duration = SnackbarDuration.Long) }
+                    delay(RETRY_MILLIS)
+                }
+            }
         }
     }
     BackHandler { if (login.view.canGoBack()) login.view.goBack() else onClose() }
@@ -198,10 +269,16 @@ private class SourceLogin(
     private companion object {
         const val FANSLY_API = "apiv3.fansly.com"
 
-        /** Patreon vergibt Cookies auch ohne Anmeldung; erst ein Konto in der Antwort zählt. */
+        /**
+         * Patreon vergibt Cookies auch ohne Anmeldung; erst ein Konto in der Antwort zählt. Die Abfrage läuft im
+         * Hintergrund der Seite, das Ergebnis liest der nächste Aufruf.
+         */
         const val PATREON_LOGGED_IN =
-            "(function(){try{var r=new XMLHttpRequest();r.open('GET','/api/current_user?json-api-version=1.0',false);r.send();" +
-                "return r.status===200&&!!JSON.parse(r.responseText).data.id}catch(e){return false}})()"
+            "(function(){var w=window;if(!w.__asmrBusy){w.__asmrBusy=true;" +
+                "fetch('/api/current_user?json-api-version=1.0',{credentials:'include'})" +
+                ".then(function(r){return r.ok?r.json():null})" +
+                ".then(function(d){w.__asmrIn=!!(d&&d.data&&d.data.id);w.__asmrBusy=false})" +
+                ".catch(function(){w.__asmrBusy=false})}return w.__asmrIn===true})()"
 
         const val FANSLY_TOKEN =
             "(function(){try{return JSON.parse(localStorage.getItem('session_active_session')).token||null}catch(e){return null}})()"

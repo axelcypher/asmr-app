@@ -22,20 +22,30 @@ class SourceAccounts(
     suspend fun status(provider: SourceProvider): SourceAccountDto {
         val record = store.get(provider) ?: return SourceAccountDto(provider, connected = false)
         val readable = box.open(record.secret, provider.name) != null
-        return SourceAccountDto(provider, true, record.account, record.connectedAt, expired = record.expired || !readable)
+        return SourceAccountDto(provider, true, record.account, record.connectedAt, record.expired || !readable, record.verified)
     }
 
     suspend fun isConnected(provider: SourceProvider): Boolean = store.get(provider) != null
 
+    /** Über eine hinterlegte Anmeldung importieren nur Admins, sonst käme jedes Konto an deren Abos. */
+    suspend fun refusal(url: String, isAdmin: Boolean): String? {
+        val provider = SubscriptionPost.providerOf(url) ?: return null
+        return if (!isAdmin && isConnected(provider)) "Importe von ${provider.label} darf nur ein Admin starten" else null
+    }
+
     /** Prüft die Sitzung bei der Seite und speichert sie; abgelehnte werden nicht gespeichert. */
     suspend fun connect(provider: SourceProvider, input: String): SourceAccountDto {
         val session = normalize(provider, input)
-        val account = when (val result = check.check(provider, session)) {
-            SessionState.Rejected -> throw LibraryException("${provider.label} hat die Anmeldung nicht akzeptiert, bitte neu anmelden")
-            is SessionState.Valid -> result.account
-            SessionState.Unknown -> null
+        val result = check.check(provider, session)
+        if (result == SessionState.Rejected) {
+            throw LibraryException("${provider.label} hat die Anmeldung nicht akzeptiert, bitte neu anmelden")
         }
-        store.set(provider, box.seal(session, provider.name), account)
+        val current = status(provider)
+        if (result == SessionState.Unknown && current.verified && !current.expired) {
+            // Eine funktionierende Sitzung nicht gegen eine tauschen, die vielleicht falsch ist.
+            throw LibraryException("${provider.label} hat die neue Sitzung nicht bestätigt, die bisherige bleibt. Zum Ersetzen erst trennen")
+        }
+        store.set(provider, box.seal(session, provider.name), (result as? SessionState.Valid)?.account, verified = result is SessionState.Valid)
         return status(provider)
     }
 
@@ -46,6 +56,12 @@ class SourceAccounts(
     /** Die entschlüsselte Sitzung, nur für den Download. */
     suspend fun session(provider: SourceProvider): String? =
         store.get(provider)?.let { box.open(it.secret, provider.name) }
+
+    /** Mit dieser Sitzung hat ein Import geklappt. */
+    suspend fun markWorking(provider: SourceProvider, session: String) {
+        store.get(provider)?.takeIf { box.open(it.secret, provider.name) == session && (it.expired || !it.verified) }
+            ?.let { store.setWorking(provider, it.secret) }
+    }
 
     /** Die Seite hat die Sitzung beim Laden mit 401 abgelehnt. */
     suspend fun markExpired(provider: SourceProvider) {

@@ -1,5 +1,6 @@
 package de.axelcypher.asmr.server.imports
 
+import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
@@ -33,6 +34,8 @@ class ImportWorker(
     private val mediaDir: Path,
     /** Mit dem [de.axelcypher.asmr.server.library.LibraryScanner] geteilt. */
     private val libraryLock: Mutex,
+    /** Grund, warum dieser Import nicht laufen darf; geprüft erst beim Start, weil sich bis dahin etwas ändern kann. */
+    private val refuse: suspend (ImportJobDto) -> String? = { null },
 ) {
     private val log = LoggerFactory.getLogger(ImportWorker::class.java)
     private val queue = Channel<Long>(Channel.UNLIMITED)
@@ -52,6 +55,7 @@ class ImportWorker(
         imports.setStatus(jobId, ImportStatus.RUNNING)
         val workDir = tempDir.resolve("import-$jobId")
         try {
+            refuse(job)?.let { throw DownloadException(it) }
             workDir.deleteRecursively()
             workDir.createDirectories()
             val downloads = downloader.download(job.url, workDir)

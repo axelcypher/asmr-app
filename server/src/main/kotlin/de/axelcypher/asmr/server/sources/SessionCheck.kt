@@ -2,6 +2,8 @@ package de.axelcypher.asmr.server.sources
 
 import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.SourceProvider
+import de.axelcypher.asmr.server.imports.get
+import de.axelcypher.asmr.server.imports.text
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.plugins.HttpTimeout
@@ -12,9 +14,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 sealed interface SessionState {
     data class Valid(val account: String?) : SessionState
@@ -66,6 +65,3 @@ class HttpSessionCheck(private val http: HttpClient) : SessionCheck {
         SourceProvider.FANSLY -> body["response"]["account"]?.let { SessionState.Valid(it["username"].text()) }
     } ?: SessionState.Unknown
 }
-
-private operator fun JsonElement?.get(key: String): JsonElement? = (this as? JsonObject)?.get(key)
-private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }

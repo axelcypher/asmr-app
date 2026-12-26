@@ -88,6 +88,7 @@ fun SourcesSection(
 internal fun statusText(source: SourceAccountDto): String = when {
     !source.connected -> "Nicht verbunden"
     source.expired -> "Anmeldung abgelaufen"
+    !source.verified -> "Verbunden, aber noch nicht bestätigt"
     else -> "Verbunden" + source.account?.let { " als $it" }.orEmpty() +
         source.connectedAt?.let { " seit ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it))}" }.orEmpty()
 }

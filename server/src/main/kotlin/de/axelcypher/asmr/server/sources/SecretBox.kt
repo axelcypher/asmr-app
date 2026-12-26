@@ -11,6 +11,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.io.path.exists
+import kotlin.io.path.fileSize
 import kotlin.io.path.readBytes
 import kotlin.io.path.writeBytes
 
@@ -47,12 +48,13 @@ class SecretBox(key: ByteArray) {
 
         /** Liest den Schlüssel; beim ersten Start wird er erzeugt, lesbar nur für den Server. */
         fun fromFile(file: Path): SecretBox {
-            if (!file.exists()) {
+            // Eine beschädigte Datei öffnet ohnehin nichts mehr: dann gelten die Anmeldungen als abgelaufen.
+            if (!file.exists() || file.fileSize() != KEY_BYTES.toLong()) {
                 val temp = file.resolveSibling("${file.fileName}.part")
                 Files.deleteIfExists(temp)
                 Files.createFile(temp, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
                 temp.writeBytes(ByteArray(KEY_BYTES).also(SecureRandom()::nextBytes))
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE)
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             }
             return SecretBox(file.readBytes())
         }

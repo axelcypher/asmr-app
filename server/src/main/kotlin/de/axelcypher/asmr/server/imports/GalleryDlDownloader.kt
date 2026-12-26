@@ -2,6 +2,7 @@ package de.axelcypher.asmr.server.imports
 
 import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.SourceProvider
+import de.axelcypher.asmr.server.auth.sha256Hex
 import de.axelcypher.asmr.server.library.FfmpegProbe
 import de.axelcypher.asmr.server.library.LibraryScanner
 import de.axelcypher.asmr.server.library.MEDIA_FORMATS
@@ -14,10 +15,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -36,8 +35,10 @@ import kotlin.io.path.readText
 class SourceDownloader(private val posts: GalleryDlDownloader, private val other: Downloader) : Downloader {
     override suspend fun download(url: String, targetDir: Path): Downloads {
         val post = SubscriptionPost.parse(url)
-        if (post == null && SubscriptionPost.providerOf(url) == SourceProvider.FANSLY) {
-            throw DownloadException("Bei Fansly gehen nur einzelne Beiträge: https://fansly.com/post/…")
+        val provider = SubscriptionPost.providerOf(url)
+        if (post == null && provider != null) {
+            val example = SubscriptionPost(provider, "…").url
+            throw DownloadException("Bei ${provider.label} gehen nur einzelne Beiträge, z.B. $example")
         }
         return if (post != null) posts.download(post, targetDir) else other.download(url, targetDir)
     }
@@ -60,42 +61,90 @@ class GalleryDlDownloader(
         if (session == null && provider == SourceProvider.FANSLY) throw DownloadException(accessMessage(provider))
 
         val dir = targetDir.resolve("post").createDirectories()
+        val pages = targetDir.resolve("pages").createDirectories()
         val result = runTool(
             // Die Einstellungen samt Sitzung kommen über stdin: so stehen sie weder in der Prozessliste noch auf der Platte.
             listOf(executable, "--config-ignore", "--config-json", "/dev/stdin", "--no-input", "--no-colors", post.url),
             stdin = config(provider, session, dir).toString(),
+            // Hierhin schreibt gallery-dl die Antworten der Seite (ohne Kopfzeilen), siehe PostInventory.
+            workDir = pages,
         )
-        if (result.exitCode != 0) {
-            val reason = errorLine(result.output, session)
-            if ("401 Unauthorized" in reason && session != null) {
-                accounts.markExpired(provider)
-                throw DownloadException(accessMessage(provider))
-            }
-            if (DENIED.containsMatchIn(reason)) throw DownloadException("${accessMessage(provider)} ($reason)")
-            if ("NotFoundError" in reason) throw DownloadException(unknownPost(provider))
-            throw DownloadException(reason)
+        val reason = if (result.exitCode != 0) errorLine(result.output, session) else null
+        if (reason != null && "401 Unauthorized" in reason && session != null) {
+            accounts.markExpired(provider)
+            throw DownloadException(accessMessage(provider))
         }
-
         val meta = dir.resolve(POST_FILE).takeIf { it.exists() }?.let { ApiJson.parseToJsonElement(it.readText()) }
-            ?: throw DownloadException(unknownPost(provider))
+        if (meta == null) {
+            throw DownloadException(
+                when {
+                    reason == null || "NotFoundError" in reason -> "${provider.label} kennt diesen Beitrag nicht (gelöscht oder nicht sichtbar)"
+                    "'403 " in reason -> "${accessMessage(provider)} ($reason)"
+                    else -> reason
+                },
+            )
+        }
         if (meta["current_user_can_view"].text() == "false") throw DownloadException(accessMessage(provider))
 
-        val (clips, silent) = withContext(Dispatchers.IO) { collect(post, meta, dir) }
-        val locked = LOCKED.findAll(result.output).count()
-        if (clips.isNotEmpty()) return Downloads(clips, missingNote(locked, silent))
-
-        embedUrl(meta)?.let { url ->
-            val embedded = ytDlp.downloadOne(url, targetDir.resolve("embed").createDirectories(), referer = "https://www.patreon.com/")
-            val info = postInfo(post, meta).copy(durationSeconds = embedded.info.durationSeconds)
-            return Downloads(listOf(embedded.copy(info = info)))
+        val inventory = PostInventory.read(provider, pages)
+        val found = withContext(Dispatchers.IO) { collect(post, meta, dir, inventory) }
+        val clips = found.clips.toMutableList()
+        var failed = inventory.missingAttachments + FAILED_FILE.findAll(result.output).count { !isImage(it.groupValues[1]) }
+        if (provider == SourceProvider.FANSLY) {
+            // gallery-dl übergeht Medien ohne Bildmaße wie reine Tonspuren; ihre Adresse steht in der Antwort.
+            val rest = inventory.media.filter { it.accessible && it.id !in found.mediaIds }
+            failed = inventory.unknown
+            for (media in rest) {
+                val clip = media.directUrl?.let { extra(it, targetDir.resolve("extra-${media.id}")) }
+                if (clip == null) failed++ else clips += clip.copy(info = postInfo(post, meta).copy(id = "${post.id}-${media.id}", durationSeconds = clip.info.durationSeconds))
+            }
         }
-        throw DownloadException(
-            when {
-                locked > 0 -> accessMessage(provider)
-                silent > 0 -> "Der Beitrag enthält nur Videos ohne Ton"
-                else -> "Der Beitrag enthält weder Audio noch Video"
-            },
+        val embed = embedUrl(meta, only = clips.isEmpty())
+        var embedFailed = false
+        if (embed != null) {
+            val dirForEmbed = targetDir.resolve("embed").createDirectories()
+            try {
+                val clip = ytDlp.downloadOne(embed, dirForEmbed, referer = PATREON_REFERER)
+                // Behält die Kennung der eingebetteten Seite: dasselbe Video kommt so nicht doppelt.
+                clips += clip.copy(
+                    info = postInfo(post, meta).copy(extractor = clip.info.extractor, id = clip.info.id, durationSeconds = clip.info.durationSeconds),
+                )
+            } catch (e: DownloadException) {
+                if (clips.isEmpty()) throw e
+                embedFailed = true
+            }
+        }
+
+        val locked = inventory.media.count { !it.accessible }
+        if (clips.isEmpty()) {
+            throw DownloadException(
+                when {
+                    locked > 0 -> accessMessage(provider)
+                    reason != null -> reason
+                    failed > 0 -> "Die Clips des Beitrags ließen sich nicht laden"
+                    found.silent > 0 -> "Der Beitrag enthält nur Videos ohne Ton"
+                    inventory.hasArchive -> "Der Beitrag enthält nur ein Archiv (z.B. ZIP), das der Server nicht entpackt"
+                    else -> "Der Beitrag enthält weder Audio noch Video"
+                },
+            )
+        }
+        if (session != null) accounts.markWorking(provider, session)
+        val expired = locked > 0 && accounts.recheckExpired(provider)
+        val notes = listOfNotNull(
+            count(locked, "1 Clip fehlt", "$locked Clips fehlen")
+                ?.plus(if (expired) ": die Anmeldung ist abgelaufen" else ": für dein Konto nicht freigeschaltet"),
+            count(failed, "1 Clip ließ sich nicht laden", "$failed Clips ließen sich nicht laden")?.plus(", bitte noch einmal importieren"),
+            "Das eingebettete Video ließ sich nicht laden".takeIf { embedFailed },
+            count(found.silent, "1 Datei ohne Ton ausgelassen", "${found.silent} Dateien ohne Ton ausgelassen"),
+            reason?.takeIf { failed == 0 }?.let { "Vielleicht unvollständig: $it" },
         )
+        return Downloads(numbered(clips), notes.joinToString(". ").ifEmpty { null })
+    }
+
+    private suspend fun extra(url: String, dir: Path): Download? = try {
+        ytDlp.downloadOne(url, dir.createDirectories())
+    } catch (_: DownloadException) {
+        null
     }
 
     private fun config(provider: SourceProvider, session: String?, dir: Path) = buildJsonObject {
@@ -104,6 +153,7 @@ class GalleryDlDownloader(
             putJsonArray("directory") {}
             put("filename", "{num:>03}.{extension}")
             put("cookies-update", false)
+            put("write-pages", true)
             putJsonArray("postprocessors") {
                 addJsonObject { put("name", "metadata"); put("event", "post"); put("filename", POST_FILE) }
                 addJsonObject { put("name", "metadata") }
@@ -121,49 +171,71 @@ class GalleryDlDownloader(
         }
         putJsonObject("downloader") {
             put("mtime", false)
-            putJsonObject("ytdl") { put("module", "yt_dlp"); put("format", "bestaudio/best") }
+            putJsonObject("ytdl") {
+                put("module", "yt_dlp")
+                put("format", "bestaudio/best")
+                // Sonst gälte ein Clip mit fehlenden Teilstücken als vollständig.
+                putJsonObject("raw-options") { put("skip_unavailable_fragments", false) }
+            }
         }
         putJsonObject("cache") { put("file", ":memory:") }
     }
 
-    /** Die Clips mit Ton und die Zahl der Dateien ohne Tonspur, die wegfallen. */
-    private fun collect(post: SubscriptionPost, meta: JsonElement, dir: Path): Pair<List<Download>, Int> {
-        val files = dir.listDirectoryEntries().filter { it.extension != "json" && it.extension != "part" }.sortedBy { it.name }
-            .map { it to ApiJson.parseToJsonElement(dir.resolve("${it.name}.json").readText()) }
-        val (images, media) = files.partition { (_, info) -> info["type"].text() == "image_large" }
-        val postCover = images.firstNotNullOfOrNull { (file, _) -> toJpeg(file, dir.resolve("cover.jpg")) }
-        val clips = media.mapNotNull { (file, info) -> extractAudio(file)?.let { Triple(file, it, info) } }
+    /** [clips] mit Ton; [silent] zählt Dateien ohne Tonspur, die wegfallen. */
+    private class Found(val clips: List<Download>, val silent: Int, val mediaIds: Set<String>)
 
+    private fun collect(post: SubscriptionPost, meta: JsonElement, dir: Path, inventory: PostInventory): Found {
+        val files = dir.listDirectoryEntries().filter { it.extension != "json" && it.extension != "part" }.sortedBy { it.name }
+            .map { file ->
+                val info = dir.resolve("${file.name}.json").takeIf { it.exists() }?.let { ApiJson.parseToJsonElement(it.readText()) }
+                file to (info ?: JsonObject(emptyMap()))
+            }
+        val (images, media) = files.partition { (file, info) -> info["type"].text() == "image_large" || isImage(file.name) }
+        val postCover = images.firstNotNullOfOrNull { (file, _) -> toJpeg(file, dir.resolve("cover.jpg")) }
         val base = postInfo(post, meta)
-        val downloads = clips.mapIndexed { index, (source, audio, info) ->
-            val cover = if (postCover != null) {
-                // Jeder Track bekommt sein eigenes Bild, der Import verschiebt die Datei.
-                dir.resolve("cover-$index.jpg").also { postCover.toFile().copyTo(it.toFile()) }
-            } else {
-                dir.resolve("cover-$index.jpg").takeIf {
+        val mediaIds = mutableSetOf<String>()
+        val clips = media.mapNotNull { (source, info) ->
+            val mediaId = info["file"]["id"].text()?.let { inventory.mediaIdByFile[it] ?: it }
+            mediaId?.let(mediaIds::add)
+            val audio = extractAudio(source) ?: return@mapNotNull null
+            val name = source.nameWithoutExtension
+            val cover = dir.resolve("cover-$name.jpg").takeIf {
+                if (postCover != null) {
+                    // Jeder Track bekommt sein eigenes Bild, der Import verschiebt die Datei.
+                    postCover.toFile().copyTo(it.toFile())
+                    true
+                } else {
                     source.extension.lowercase() in LibraryScanner.VIDEO_EXTENSIONS && probe.thumbnail(source, it)
                 }
             }
             Download(
                 audio, cover,
                 base.copy(
-                    id = clipId(post, index, info),
-                    title = if (clips.size == 1) base.title else "${base.title} – ${clipName(info) ?: "Teil ${index + 1}"}",
+                    id = "${post.id}-${if (post.provider == SourceProvider.FANSLY) mediaId ?: name else patreonFileId(info) ?: name}",
+                    title = listOfNotNull(base.title, clipName(info)).joinToString(" – "),
                     durationSeconds = probe.probe(audio)?.durationSeconds,
                 ),
             )
         }
-        return downloads to media.size - clips.size
+        return Found(clips, media.size - clips.size, mediaIds)
     }
 
-    /**
-     * Kennung, an der ein zweiter Import den Clip wiedererkennt. Der erste Clip bei Patreon behält die
-     * Nummer des Beitrags, wie yt-dlp sie früher vergeben hat.
-     */
-    private fun clipId(post: SubscriptionPost, index: Int, info: JsonElement): String = when (post.provider) {
-        SourceProvider.FANSLY -> "${post.id}-${info["file"]["id"].text() ?: (index + 1)}"
-        SourceProvider.PATREON -> if (index == 0) post.id else "${post.id}-${info["hash"].text()?.take(12) ?: (index + 1)}"
+    /** Unterscheidet gleichnamige Clips eines Beitrags. */
+    private fun numbered(clips: List<Download>): List<Download> {
+        val titles = clips.groupingBy { it.info.title }.eachCount()
+        val seen = mutableMapOf<String, Int>()
+        return clips.map { clip ->
+            val title = clip.info.title
+            if (titles.getValue(title) == 1) return@map clip
+            val number = seen.merge(title, 1, Int::plus)
+            clip.copy(info = clip.info.copy(title = "$title – Teil $number"))
+        }
     }
+
+    /** Kennung der Datei, an der ein zweiter Import den Clip wiedererkennt, egal an welcher Stelle er steht. */
+    private fun patreonFileId(info: JsonElement): String? = info["hash"].text()?.take(12)
+        ?: info["file"]["media_id"].text()
+        ?: (info["file"]["url"].text() ?: info["file"]["download_url"].text())?.let { sha256Hex(it.substringBefore('?')).take(12) }
 
     /** Anhänge bei Patreon tragen oft den eigentlichen Namen der Variante, z.B. "No Talking.mp3". */
     private fun clipName(info: JsonElement): String? =
@@ -196,8 +268,21 @@ class GalleryDlDownloader(
         }
     }
 
-    /** Bei Patreon eingebettete Player (YouTube, Vimeo) kennt gallery-dl nicht. */
-    private fun embedUrl(meta: JsonElement): String? = meta["embed"]["url"].text()?.takeIf { it.startsWith("https://") }
+    /**
+     * Bei Patreon eingebettete Player kennt gallery-dl nicht. Neben eigenen Dateien ([only] false) zählen nur
+     * bekannte Medienseiten, sonst könnte es auch ein bloßer Link sein.
+     */
+    private fun embedUrl(meta: JsonElement, only: Boolean): String? {
+        val url = meta["embed"]["url"].text()?.takeIf { it.startsWith("https://") } ?: return null
+        // Vimeo gibt eingebettete Videos nur über die Player-Adresse heraus.
+        VIMEO.find(url)?.let { match ->
+            val (id, hash) = match.destructured
+            return "https://player.vimeo.com/video/$id" + if (hash.isEmpty()) "" else "?h=$hash"
+        }
+        return url.takeIf { only || EMBED_SITE.containsMatchIn(it) }
+    }
+
+    private fun isImage(name: String) = name.substringAfterLast('.').lowercase() in IMAGE_EXTENSIONS
 
     /** Audiospur ohne Neukodierung, wo der Container es zulässt; null, wenn die Datei keinen Ton hat. */
     private fun extractAudio(file: Path): Path? {
@@ -238,8 +323,6 @@ class GalleryDlDownloader(
         }
     }
 
-    private fun unknownPost(provider: SourceProvider) = "${provider.label} kennt diesen Beitrag nicht (gelöscht oder nicht sichtbar)"
-
     internal companion object {
         private const val POST_FILE = "post.json"
         private const val PROBE_SECONDS = 60L
@@ -247,28 +330,20 @@ class GalleryDlDownloader(
         private const val IMAGE_FORMATS = "image2,jpeg_pipe,png_pipe,webp_pipe,gif,gif_pipe,mov"
         private const val MAX_TITLE = 100
 
-        private val SKIPPED_EXTENSIONS =
-            listOf("jpg", "jpeg", "png", "gif", "webp", "heic", "avif", "bmp", "svg", "psd", "pdf", "txt", "doc", "docx", "zip", "rar", "7z", "epub")
+        private val IMAGE_EXTENSIONS = listOf("jpg", "jpeg", "png", "gif", "webp", "heic", "avif", "bmp", "svg")
+        internal val ARCHIVE_EXTENSIONS = listOf("zip", "rar", "7z")
+        internal val SKIPPED_EXTENSIONS = IMAGE_EXTENSIONS + ARCHIVE_EXTENSIONS + listOf("psd", "pdf", "txt", "doc", "docx", "epub")
         private val AUDIO_CONTAINERS =
             mapOf("aac" to "m4a", "alac" to "m4a", "mp3" to "mp3", "opus" to "opus", "vorbis" to "ogg", "flac" to "flac")
 
-        private val DENIED = Regex("'40[13] ")
-        private val LOCKED = Regex("No format available|Failed to extract media")
+        private const val PATREON_REFERER = "https://www.patreon.com/"
+        private val FAILED_FILE = Regex("Failed to download (\\S+)")
+        private val VIMEO = Regex("^https://(?:www\\.)?vimeo\\.com/(\\d+)(?:/([\\da-f]+))?")
+        private val EMBED_SITE = Regex("^https://(?:[\\w-]+\\.)*(?:youtube\\.com|youtu\\.be|vimeo\\.com|soundcloud\\.com|bandcamp\\.com|dailymotion\\.com|streamable\\.com|vids\\.io)/")
         private val MACHINE_NAME = Regex("[0-9a-fA-F-]{16,}|\\d*")
         private val HASHTAG = Regex("#([\\p{L}\\p{N}_]+)")
 
-        private fun missingNote(locked: Int, silent: Int): String? = listOfNotNull(
-            when (locked) {
-                0 -> null
-                1 -> "1 Clip des Beitrags fehlt: für dein Konto nicht freigeschaltet"
-                else -> "$locked Clips des Beitrags fehlen: für dein Konto nicht freigeschaltet"
-            },
-            when (silent) {
-                0 -> null
-                1 -> "1 Datei ohne Ton ausgelassen"
-                else -> "$silent Dateien ohne Ton ausgelassen"
-            },
-        ).joinToString(". ").ifEmpty { null }
+        private fun count(n: Int, one: String, many: String): String? = if (n == 0) null else if (n == 1) one else many
 
         /** Letzte Fehlerzeile ohne Zugangsdaten: signierte Adressen und die Sitzung gehören nicht in Datenbank und Log. */
         internal fun errorLine(output: String, session: String?): String {
@@ -291,6 +366,3 @@ class GalleryDlDownloader(
             if (title.length <= MAX_TITLE) title else title.take(MAX_TITLE).substringBeforeLast(' ').trimEnd() + " …"
     }
 }
-
-private operator fun JsonElement?.get(key: String): JsonElement? = (this as? JsonObject)?.get(key)
-private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }

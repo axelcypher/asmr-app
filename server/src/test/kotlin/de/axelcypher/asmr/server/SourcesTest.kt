@@ -11,6 +11,7 @@ import de.axelcypher.asmr.server.imports.DownloadException
 import de.axelcypher.asmr.server.imports.Downloader
 import de.axelcypher.asmr.server.imports.GalleryDlDownloader
 import de.axelcypher.asmr.server.imports.ImportWorker
+import de.axelcypher.asmr.server.imports.PostInventory
 import de.axelcypher.asmr.server.imports.SourceDownloader
 import de.axelcypher.asmr.server.imports.YtDlpDownloader
 import de.axelcypher.asmr.server.library.LibraryException
@@ -125,7 +126,7 @@ class SourcesTest {
 
     private fun fake(script: String): Downloader {
         val file = root.resolve("fake-gallery-dl")
-        file.writeText("#!/bin/bash\ncat > '$seen'\nprintf '%s\\n' \"\$@\" > '$seen.args'\nD=\$(sed -E 's/.*\"base-directory\":\"([^\"]+)\".*/\\1/' '$seen')\ncd \"\$D\"\n$script\n")
+        file.writeText("#!/bin/bash\ncat > '$seen'\nprintf '%s\\n' \"\$@\" > '$seen.args'\nD=\$(sed -E 's/.*\"base-directory\":\"([^\"]+)\".*/\\1/' '$seen')\nPAGES=\$PWD\ncd \"\$D\"\n$script\n")
         file.toFile().setExecutable(true)
         val ytDlp = YtDlpDownloader("/bin/false")
         return SourceDownloader(GalleryDlDownloader(file.toString(), sources, ytDlp), ytDlp)
@@ -134,6 +135,8 @@ class SourcesTest {
     private fun tone(name: String) = "ffmpeg -v quiet -f lavfi -i sine=d=1 -c:a aac $name"
     private fun video(name: String) = "ffmpeg -v quiet -f lavfi -i testsrc=d=1:s=64x64 -f lavfi -i sine=d=1 -c:v mpeg4 -c:a aac $name"
     private fun json(name: String, body: String) = "echo '$body' > $name"
+    /** Legt eine Antwort der Seite ab, wie gallery-dl es mit write-pages im Arbeitsordner tut. */
+    private fun page(body: String) = "echo '$body' > \"\$PAGES/01_antwort.txt\""
     private fun work() = Files.createTempDirectory(root, "work")
 
     @Test
@@ -144,7 +147,7 @@ class SourcesTest {
                 json("post.json", """{"id":"9","content":"\nTapping & Rain #asmr\nmehr","account":{"username":"u","displayName":"Mia"}}"""),
                 video("001.mp4"), json("001.mp4.json", """{"file":{"id":"71","type":"video"},"num":1}"""),
                 video("002.mp4"), json("002.mp4.json", """{"file":{"id":"72","type":"video"},"num":2}"""),
-                "echo '[fansly][warning] 9/73: No format available'",
+                page(FANSLY_PAGE.replace(""",{"accountMediaId":"5"},{"accountMediaId":"6"}""", "")),
             ).joinToString("\n"),
         )
         val items = ItemStore(db)
@@ -157,10 +160,10 @@ class SourcesTest {
 
         val done = imports.get(job.id)!!
         assertEquals(ImportStatus.DONE, done.status)
-        assertEquals("1 Clip des Beitrags fehlt: für dein Konto nicht freigeschaltet", done.error)
-        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 1 [9-71].m4a").exists())
-        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 2 [9-72].m4a").exists())
-        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 2 [9-72].jpg").exists())
+        assertEquals("1 Clip fehlt: für dein Konto nicht freigeschaltet", done.error)
+        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 1 [9-1].m4a").exists())
+        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 2 [9-2].m4a").exists())
+        assertTrue(media.resolve("Mia/Tapping & Rain #asmr – Teil 2 [9-2].jpg").exists())
         assertEquals(2, items.audioPathsById().size)
 
         // Die Sitzung geht nur über stdin an gallery-dl, nie über die Prozessliste.
@@ -184,12 +187,74 @@ class SourcesTest {
                 tone("003.m4a"), json("003.m4a.json", """{"type":"attachment","filename":"No Talking","hash":"fedcba9876543210","num":3}"""),
             ).joinToString("\n"),
         ).download("https://www.patreon.com/posts/rain-5", work())
-        assertEquals(listOf("Rain – Teil 1", "Rain – No Talking"), result.clips.map { it.info.title })
-        assertEquals(listOf("5", "5-fedcba987654"), result.clips.map { it.info.id })
+        assertEquals(listOf("Rain", "Rain – No Talking"), result.clips.map { it.info.title })
+        assertEquals(listOf("5-0123456789ab", "5-fedcba987654"), result.clips.map { it.info.id })
         assertEquals("Mia ASMR", result.clips[0].info.uploader)
         assertEquals("Hallo\nWelt & mehr", result.clips[0].info.description)
         assertTrue(result.clips.all { it.cover!!.exists() && it.info.durationSeconds!! > 0.5 })
         assertNull(result.note)
+        assertTrue(sources.status(patreon).verified)
+    }
+
+    @Test
+    fun `gute clips bleiben, wenn einer scheitert`() = runBlocking {
+        sources.connect(patreon, "abc")
+        val result = fake(
+            listOf(
+                json("post.json", """{"id":5,"title":"Rain"}"""),
+                tone("001.m4a"), json("001.m4a.json", """{"type":"attachment","filename":"a","hash":"0123456789abcdef"}"""),
+                page("""{"data":{"type":"post","relationships":{"attachments_media":{"data":[{"id":"1"},{"id":"2"},{"id":"3"}]}}},
+                    "included":[{"type":"media","id":"1","attributes":{"file_name":"a.mp3","download_url":"https://x/a"}},
+                    {"type":"media","id":"2","attributes":{"file_name":"b.mp3","download_url":null}},
+                    {"type":"media","id":"3","attributes":{"file_name":"bild.jpg","download_url":null}}]}"""),
+                "echo '[download][error] Failed to download 002.mp4'; echo '[download][error] Failed to download 003.jpg'; exit 4",
+            ).joinToString("\n"),
+        ).download("https://www.patreon.com/posts/5", work())
+        assertEquals(1, result.clips.size)
+        assertEquals("2 Clips ließen sich nicht laden, bitte noch einmal importieren", result.note)
+    }
+
+    @Test
+    fun `bestand eines fansly beitrags`() {
+        val dir = work()
+        dir.resolve("01.txt").writeText(FANSLY_PAGE)
+        dir.resolve("02.txt").writeText("""{"response":[{"id":"6","media":{"id":"m6","mimetype":"audio/mp4","locations":[{"location":"https://cdn/x.m4a"}],"variants":[]}}]}""")
+        dir.resolve("03.txt").writeText("kein json")
+        val inventory = PostInventory.read(fansly, dir)
+        assertEquals(listOf("1" to true, "2" to true, "3" to false, "6" to true), inventory.media.map { it.id to it.accessible })
+        assertEquals("https://cdn/x.m4a", inventory.media.last().directUrl)
+        assertNull(inventory.media[1].directUrl)
+        assertEquals(1, inventory.unknown)
+        assertEquals("1", inventory.mediaIdByFile["71"])
+    }
+
+    @Test
+    fun `ungepruefte sitzung ersetzt keine funktionierende`() = runBlocking {
+        sources.connect(patreon, "gut")
+        state = SessionState.Unknown
+        assertFailsWith<LibraryException> { sources.connect(patreon, "vielleicht") }
+        assertEquals("gut", sources.session(patreon))
+        sources.markExpired(patreon)
+        assertFalse(sources.connect(patreon, "vielleicht").verified)
+        sources.markWorking(patreon, "vielleicht")
+        assertTrue(sources.status(patreon).verified)
+    }
+
+    @Test
+    fun `nur admins importieren ueber eine anmeldung`() = runBlocking {
+        val url = "https://www.patreon.com/posts/5"
+        assertNull(sources.refusal(url, isAdmin = false))
+        sources.connect(patreon, "abc")
+        assertNull(sources.refusal(url, isAdmin = true))
+        assertNull(sources.refusal("https://youtube.com/x", isAdmin = false))
+        val imports = ImportStore(db)
+        val guest = UserStore(db).create("gast", "geheimes-passwort", isAdmin = false)
+        val worker = ImportWorker(imports, ItemStore(db), { _, _ -> error("darf nicht laden") }, root.resolve("tmp"), root, Mutex()) {
+            sources.refusal(it.url, imports.requestedByAdmin(it.id))
+        }
+        val job = imports.create(url, guest.id)
+        worker.process(job.id)
+        assertEquals("Importe von Patreon darf nur ein Admin starten", imports.get(job.id)!!.error)
     }
 
     private fun failure(url: String, script: String) =
@@ -217,5 +282,16 @@ class SourcesTest {
         )
         val redacted = failure(fanslyPost, "echo \"[fansly][error] 500 for 'https://cdn/x.mp4?Policy=abc&Signature=s' geheimes-token\"; exit 4")
         assertEquals("500 for 'https://cdn/x.mp4?…' ***", redacted)
+    }
+
+    private companion object {
+        /** Zwei freie Clips (einer davon als Stream), ein gesperrter, ein Bild, eine unbekannte und eine Tonspur. */
+        const val FANSLY_PAGE = """{"response":{"posts":[{"id":"9","attachments":[{"contentType":2,"contentId":"b"},{"contentType":7,"contentId":"99"}]}],
+            "accountMediaBundles":[{"id":"b","bundleContent":[{"accountMediaId":"1"},{"accountMediaId":"2"},{"accountMediaId":"3"},{"accountMediaId":"4"},{"accountMediaId":"5"},{"accountMediaId":"6"}]}],
+            "accountMedia":[
+            {"id":"1","media":{"id":"m1","mimetype":"video/mp4","locations":[],"variants":[{"id":"71","mimetype":"video/mp4","locations":[{"location":"https://cdn/1.mp4"}]}]}},
+            {"id":"2","media":{"id":"m2","mimetype":"video/mp4","locations":[],"variants":[{"id":"72","mimetype":"application/dash+xml","locations":[{"location":"https://cdn/2.mpd","metadata":{"Policy":"p"}}]}]}},
+            {"id":"3","media":{"id":"m3","mimetype":"video/mp4","locations":[],"variants":[]}},
+            {"id":"4","media":{"id":"m4","mimetype":"image/jpeg","locations":[],"variants":[]}}]}}"""
     }
 }

@@ -38,9 +38,9 @@ class DownloadException(message: String) : Exception(message)
 internal data class ToolResult(val exitCode: Int, val output: String)
 
 /** Startet ein Ladeprogramm, gibt ihm [stdin] und sammelt seine Ausgabe; nach [timeoutMinutes] wird es beendet. */
-internal suspend fun runTool(command: List<String>, stdin: String = "", timeoutMinutes: Long = 60): ToolResult =
+internal suspend fun runTool(command: List<String>, stdin: String = "", workDir: Path? = null, timeoutMinutes: Long = 60): ToolResult =
     runInterruptible(Dispatchers.IO) {
-        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val process = ProcessBuilder(command).directory(workDir?.toFile()).redirectErrorStream(true).start()
         // Der Wächter beendet einen hängenden Prozess und damit auch das Lesen der Ausgabe.
         val watchdog = CompletableFuture.supplyAsync(
             { process.descendants().forEach(ProcessHandle::destroyForcibly); process.destroyForcibly() },

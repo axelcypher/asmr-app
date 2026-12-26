@@ -88,6 +88,7 @@ fun main() {
         tempDir = config.dataDir.resolve("tmp").createDirectories(),
         mediaDir = config.mediaDir,
         libraryLock = libraryLock,
+        refuse = { job -> sources.refusal(job.url, imports.requestedByAdmin(job.id)) },
     )
     val agent = config.agentKey?.let { key ->
         val user = runBlocking { agentUser(users, config.agentUser, log) }

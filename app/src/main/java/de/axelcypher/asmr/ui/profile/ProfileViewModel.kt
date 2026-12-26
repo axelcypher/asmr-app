@@ -2,6 +2,8 @@ package de.axelcypher.asmr.ui.profile
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import de.axelcypher.asmr.api.ApiJson
+import de.axelcypher.asmr.api.ErrorDto
 import de.axelcypher.asmr.api.SourceAccountDto
 import de.axelcypher.asmr.api.SourceProvider
 import de.axelcypher.asmr.api.UserDto
@@ -10,7 +12,6 @@ import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,10 +36,7 @@ class ProfileViewModel(private val client: AsmrClient) : ViewModel() {
     private val messageChannel = Channel<String>(Channel.BUFFERED)
     val messages = messageChannel.receiveAsFlow()
 
-    init {
-        refresh()
-    }
-
+    /** Bei jedem Öffnen des Profils: eine Anmeldung kann inzwischen abgelaufen oder dazugekommen sein. */
     fun refresh() = run(success = null) {
         val me = client.me()
         _state.update { it.copy(me = me, users = if (me.isAdmin) client.users() else emptyList()) }
@@ -53,16 +51,6 @@ class ProfileViewModel(private val client: AsmrClient) : ViewModel() {
             emptyList()
         }
         _state.update { it.copy(sources = sources) }
-    }
-
-    /** Gibt die im Anmeldefenster entstandene Sitzung an den Server; false, wenn er sie nicht annimmt. */
-    suspend fun connectSource(provider: SourceProvider, session: String): Boolean {
-        val done = CompletableDeferred<Boolean>()
-        run(success = "${provider.label} verbunden", onEnd = { done.complete(it) }) {
-            client.connectSource(provider, session)
-            loadSources()
-        }
-        return done.await()
     }
 
     fun disconnectSource(provider: SourceProvider) = run(success = "${provider.label} getrennt") {
@@ -96,26 +84,25 @@ class ProfileViewModel(private val client: AsmrClient) : ViewModel() {
         viewModelScope.launch { client.logout() }
     }
 
-    private fun run(success: String?, onEnd: (Boolean) -> Unit = {}, block: suspend () -> Unit) {
+    private fun run(success: String?, block: suspend () -> Unit) {
         _state.update { it.copy(isBusy = true) }
         viewModelScope.launch {
-            var ok = false
             try {
                 block()
-                ok = true
                 success?.let { messageChannel.send(it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ClientRequestException) {
-                // Der Server liefert {"error": "..."} mit einer lesbaren Meldung.
-                val text = e.response.bodyAsText()
-                messageChannel.send(text.substringAfter("\"error\":\"", "").substringBefore('"').ifEmpty { "Fehler ${e.response.status.value}" })
+                messageChannel.send(serverMessage(e))
             } catch (e: Exception) {
                 messageChannel.send(e.message ?: "Fehlgeschlagen")
             } finally {
                 _state.update { it.copy(isBusy = false) }
-                onEnd(ok)
             }
         }
     }
 }
+
+/** Der Server liefert {"error": "..."} mit einer lesbaren Meldung. */
+internal suspend fun serverMessage(e: ClientRequestException): String =
+    runCatching { ApiJson.decodeFromString<ErrorDto>(e.response.bodyAsText()).error }.getOrNull() ?: "Fehler ${e.response.status.value}"
