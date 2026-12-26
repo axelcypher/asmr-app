@@ -58,7 +58,8 @@ was die Weboberfläche kann, und rufen dafür dieselbe API mit denselben Rechten
 Anmeldung per `Authorization: Bearer <ASMR_AGENT_API_KEY>`; der Schlüssel gilt für `/mcp` und die ganze API
 und handelt als Konto `ASMR_AGENT_USER`, das eigene Favoriten und Playlists hat. Gesperrt wird der Zugang,
 indem man den Schlüssel entfernt; ein gelöschtes Konto legt der nächste Start neu an. Danach auch die Benutzerliste prüfen: mit Admin-Rechten
-kann ein Agent Konten anlegen und Passwörter setzen. Session-Tokens gehen ebenso. Neue Funktionen der Weboberfläche
+kann ein Agent Konten anlegen und Passwörter setzen. Session-Tokens gehen ebenso.
+Clients, die nur OAuth anbieten (z.B. ChatGPT), brauchen ein MCP-Gateway davor, das den Schlüssel ergänzt. Neue Funktionen der Weboberfläche
 bekommen auch ein Tool in `mcp/McpTools.kt`.
 
 Dieselben Funktionen ohne MCP: `GET /api/items/{id}/clip?start=&duration=`, `GET /api/items/{id}/frame?at=`,

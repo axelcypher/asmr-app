@@ -14,7 +14,9 @@ import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.PlaylistStore
 import de.axelcypher.asmr.server.db.TriggerCatalogStore
 import de.axelcypher.asmr.server.db.UserStore
+import de.axelcypher.asmr.server.imports.Download
 import de.axelcypher.asmr.server.imports.Downloader
+import de.axelcypher.asmr.server.imports.SourceInfo
 import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.library.FfmpegExtractor
 import de.axelcypher.asmr.server.library.FfmpegProbe
@@ -416,6 +418,7 @@ class AgentApiTest {
         }
         assertTrue("dort liegt eine Datei" in api.fails("create_upload_link", """{"fileName":"x.mp3","folder":"S/rain.mp3"}"""))
         assertTrue("Ungültiger Ordner" in api.fails("create_upload_link", """{"fileName":"x.mp3","folder":"a\u0000b"}"""))
+        assertTrue("sourceUrl" in api.fails("create_upload_link", """{"fileName":"x.mp3","sourceUrl":"javascript:alert(1)"}"""))
         assertEquals("rain", api.item(id).title)
 
         // Die Datei kam erst nach dem Ausstellen dazu: sie bleibt, der Upload ist weg.
@@ -431,6 +434,35 @@ class AgentApiTest {
             api.call("upload_clip", """{"fileName":"$long.mp3","description":"rain sounds","dataBase64":"$data"}"""),
         )
         assertEquals(listOf(null, mapOf("Rain" to 5), false), listOf(item.creator, item.levels, item.isRated))
+    }
+
+    @Test
+    fun `trigger umbenennen waehrend eines scans`() = api { api ->
+        val ids = (1..40).map { file("$it.mp3") }.let { api.scanner.scan(); items.audioPathsById().map { it.first } }
+        api.call("set_triggers", """{"itemIds":$ids,"levels":{"Tapping":4}}""")
+        val matrix = ApiJson.parseToJsonElement(api.http.get("/api/admin/triggers") { bearerAuth(KEY) }.bodyAsText()).toString()
+        val id = Regex(""""id":(\d+),"name":"Tapping"""").find(matrix)!!.groupValues[1]
+        coroutineScope {
+            launch(kotlinx.coroutines.Dispatchers.IO) { repeat(5) { api.scanner.scan() } }
+            launch { api.call("update_trigger", """{"triggerId":$id,"name":"Klopfen"}""") }
+        }
+        api.scanner.scan()
+        ids.forEach { assertEquals(mapOf("Klopfen" to 4), api.item(it).levels) }
+    }
+
+    @Test
+    fun `import ueberschreibt keinen vorhandenen clip`() = api { api ->
+        val id = api.scanned("Chan/Rain [abc123].mp3")
+        api.call("update_item", """{"itemId":$id,"title":"MEIN"}""")
+        val download = Downloader { _, dir ->
+            val info = SourceInfo("abc123", "youtube", "Rain", "Chan", 5.0, null, emptyList(), "https://example.com/a")
+            Download(dir.resolve("a.m4a").also { it.writeText("neu") }, null, info)
+        }
+        val job = imports.create("https://example.com/a", users.byUsername("agent")!!.id)
+        ImportWorker(imports, items, download, root.resolve("tmp"), media, Mutex()).process(job.id)
+        assertEquals(id, imports.get(job.id)!!.itemId)
+        assertEquals("MEIN", api.item(id).title)
+        assertEquals("x", media.resolve("Chan/Rain [abc123].mp3").readText())
     }
 
     @Test

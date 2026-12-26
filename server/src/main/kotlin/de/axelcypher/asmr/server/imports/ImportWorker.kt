@@ -4,6 +4,7 @@ import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.NewItem
+import de.axelcypher.asmr.server.library.LibraryScanner
 import de.axelcypher.asmr.server.library.SidecarMetadata
 import de.axelcypher.asmr.server.library.Sidecars
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteRecursively
+import kotlin.io.path.exists
 import kotlin.io.path.extension
 import kotlin.io.path.relativeTo
 
@@ -73,6 +75,13 @@ class ImportWorker(
 
         val folder = mediaDir.resolve(safeName(info.uploader ?: "Unbekannt")).createDirectories()
         val baseName = "${safeName(info.title)} [${safeName(info.id)}]"
+        // Derselbe Clip kann schon hochgeladen oder von Hand abgelegt sein, auch mit eigenen Metadaten.
+        LibraryScanner.MEDIA_EXTENSIONS.map { folder.resolve("$baseName.$it") }.filter { it.exists() }.forEach { existing ->
+            val id = items.idByAudioPath(relativePath(existing))
+                ?: throw DownloadException("${existing.fileName} liegt schon im Medienordner, bitte die Bibliothek scannen")
+            items.setSourceKey(id, sourceKey)
+            return@withLock id
+        }
         val audio = move(download.audio, folder.resolve("$baseName.${download.audio.extension}"))
         val cover = download.cover?.let { move(it, folder.resolve("$baseName.jpg")) }
 
@@ -83,8 +92,8 @@ class ImportWorker(
                 title = info.title,
                 creator = info.uploader,
                 durationSeconds = info.durationSeconds,
-                audioPath = audio.relativeTo(mediaDir).toString().replace('\\', '/'),
-                coverPath = cover?.relativeTo(mediaDir)?.toString()?.replace('\\', '/'),
+                audioPath = relativePath(audio),
+                coverPath = cover?.let(::relativePath),
                 description = info.description,
                 sourceUrl = info.webpageUrl,
                 sourceKey = sourceKey,
@@ -93,9 +102,17 @@ class ImportWorker(
         )
     }
 
-    /** Temp-Ordner und NFS-Share liegen auf verschiedenen Dateisystemen: Move ist dort Copy + Delete. */
-    private fun move(source: Path, target: Path): Path =
-        Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+    /**
+     * Temp-Ordner und NFS-Share liegen auf verschiedenen Dateisystemen: Move ist dort Copy + Delete. Der
+     * versteckte Zwischenname verhindert, dass ein Abbruch eine halbe Datei als Track hinterlässt.
+     */
+    private fun move(source: Path, target: Path): Path {
+        val temp = target.resolveSibling(".import.part")
+        Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
+        return Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    private fun relativePath(file: Path) = file.relativeTo(mediaDir).toString().replace('\\', '/')
 
     companion object {
         private val UNSAFE = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")

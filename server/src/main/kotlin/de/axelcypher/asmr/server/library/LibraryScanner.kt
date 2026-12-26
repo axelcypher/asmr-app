@@ -29,6 +29,7 @@ import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
@@ -92,7 +93,7 @@ class LibraryScanner(
             if (relative in known) continue
             libraryLock.withLock {
                 // Erneut prüfen: ein Import könnte die Datei gerade eingetragen haben.
-                if (items.idByAudioPath(relative) == null) {
+                if (file.exists() && items.idByAudioPath(relative) == null) {
                     items.add(describe(file, relative))
                     added++
                 }
@@ -185,6 +186,20 @@ class LibraryScanner(
     }
 
     /**
+     * Wie [saveMetadata] für viele Tracks auf einmal: [change] liefert die IDs der geänderten. Ein Fehler bei
+     * einem Track hält die übrigen nicht auf, sonst setzte der nächste Scan sie alle zurück.
+     */
+    suspend fun changeTracks(change: suspend () -> List<Long>) = libraryLock.withLock {
+        val records = change().mapNotNull { items.record(it) }
+        val errors = withContext(Dispatchers.IO) {
+            records.mapNotNull { record ->
+                runCatching { storing { Sidecars.write(mediaDir.resolve(record.audioPath), record.toSidecar()) } }.exceptionOrNull()
+            }
+        }
+        errors.firstOrNull()?.let { throw it }
+    }
+
+    /**
      * Verschiebt Track, passendes Cover und Metadaten-Datei nach [folder] (relativ zum Medienordner)
      * und bestimmt das Cover am neuen Ort neu.
      */
@@ -203,6 +218,7 @@ class LibraryScanner(
                 Files.move(source, target)
                 companions.forEach { Files.move(it, targetDir.resolve(it.fileName)) }
             }
+            thumbnailPath(source).deleteIfExists()
             items.setPaths(id, relativePath(target), findCover(target))
         }
     }
@@ -253,6 +269,9 @@ class LibraryScanner(
         if (extension !in MEDIA_EXTENSIONS) {
             throw LibraryException("Dateityp nicht unterstützt; möglich sind ${MEDIA_EXTENSIONS.sorted().joinToString()}")
         }
+        if (request.sourceUrl?.let { HTTP_URL.containsMatchIn(it) } == false) {
+            throw LibraryException("sourceUrl muss eine http(s)-Adresse sein")
+        }
         val folder = request.folder ?: visibleName(request.creator?.takeIf { it.isNotBlank() } ?: UPLOAD_FOLDER)
         val baseName = visibleName(request.fileName.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.'))
         return resolveFolder(folder).resolve("$baseName.$extension")
@@ -281,41 +300,45 @@ class LibraryScanner(
      */
     suspend fun addUpload(source: Path, request: UploadRequest): Long {
         val target = uploadTarget(request)
-        withContext(Dispatchers.IO) { probe.probe(source) }?.durationSeconds
-            ?: throw LibraryException("Keine lesbare Audio- oder Videodatei")
-        return libraryLock.withLock {
-            withContext(Dispatchers.IO) { requireFreeName(target) }
-            // Erst unter verstecktem Namen aufs NAS kopieren: ein Abbruch hinterlässt so keinen halben Track.
-            val temp = target.resolveSibling(".${sha256Hex(source.name).take(16)}.part")
-            var moved = false
-            try {
-                withContext(Dispatchers.IO) {
-                    storing {
-                        createDirectories(target.parent)
-                        Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
-                        Files.move(temp, target)
-                        moved = true
-                        Sidecars.write(
-                            target,
-                            SidecarMetadata(
-                                title = request.title?.trim()?.ifEmpty { null },
-                                creator = request.creator?.trim()?.ifEmpty { null },
-                                levels = request.levels?.let(::normalizeLevels),
-                                rated = request.levels?.let { true },
-                                sourceUrl = request.sourceUrl,
-                                description = request.description?.ifBlank { null },
-                            ),
-                        )
-                    }
+        withContext(Dispatchers.IO) { probe.probe(source) } ?: throw LibraryException("Keine lesbare Audio- oder Videodatei")
+        // Unter verstecktem Namen aufs NAS kopieren: das dauert, also ohne Sperre, und ein Abbruch
+        // hinterlässt keinen halben Track.
+        val temp = target.resolveSibling(".${sha256Hex(source.name).take(16)}.part")
+        try {
+            withContext(Dispatchers.IO) {
+                requireFreeName(target)
+                storing {
+                    createDirectories(target.parent)
+                    Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
                 }
-                items.add(describe(target, relativePath(target)))
-            } catch (e: Throwable) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    val own = if (moved) listOf(target, Sidecars.pathFor(target)) else listOf(temp)
-                    own.forEach { file -> runCatching { Files.deleteIfExists(file) } }
-                }
-                throw e
             }
+            return libraryLock.withLock { addPrepared(temp, target, request) }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { Files.deleteIfExists(temp) } }
+        }
+    }
+
+    private suspend fun addPrepared(temp: Path, target: Path, request: UploadRequest): Long {
+        withContext(Dispatchers.IO) {
+            requireFreeName(target)
+            storing { Files.move(temp, target) }
+        }
+        try {
+            val metadata = SidecarMetadata(
+                title = request.title?.trim()?.ifEmpty { null },
+                creator = request.creator?.trim()?.ifEmpty { null },
+                levels = request.levels?.let(::normalizeLevels),
+                rated = request.levels?.let { true },
+                sourceUrl = request.sourceUrl,
+                description = request.description?.ifBlank { null },
+            )
+            withContext(Dispatchers.IO) { storing { Sidecars.write(target, metadata) } }
+            return items.add(describe(target, relativePath(target)))
+        } catch (e: Throwable) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                listOf(target, Sidecars.pathFor(target)).forEach { file -> runCatching { Files.deleteIfExists(file) } }
+            }
+            throw e
         }
     }
 
@@ -451,7 +474,11 @@ class LibraryScanner(
             creator = creator,
             durationSeconds = info?.durationSeconds,
             audioPath = relative,
-            coverPath = withContext(Dispatchers.IO) { findCover(file) },
+            coverPath = withContext(Dispatchers.IO) {
+                // Unter diesem Pfad lag vielleicht früher ein anderes Video.
+                thumbnailPath(file).deleteIfExists()
+                findCover(file)
+            },
             description = description,
             sourceUrl = sidecar?.sourceUrl,
             ambient = sidecar?.ambient ?: false,
@@ -468,10 +495,12 @@ class LibraryScanner(
             ?.let { return relativePath(it) }
         folderCoverIn(file.parent)?.let { return relativePath(it) }
         if (file.extension.lowercase() !in VIDEO_EXTENSIONS) return null
-        val target = coverDir.resolve("${sha256Hex(relativePath(file)).take(24)}.jpg")
+        val target = thumbnailPath(file)
         if (!target.exists() && !probe.thumbnail(file, target)) return null
         return DATA_COVER_PREFIX + target.fileName
     }
+
+    private fun thumbnailPath(file: Path): Path = coverDir.resolve("${sha256Hex(relativePath(file)).take(24)}.jpg")
 
     private fun folderCoverIn(dir: Path): Path? {
         if (!dir.isDirectory()) return null
@@ -483,7 +512,7 @@ class LibraryScanner(
     private fun relativePath(file: Path) = file.relativeTo(mediaDir).toString().replace('\\', '/')
 
     private fun ItemRecord.toSidecar() =
-        SidecarMetadata(title, creator, levels.takeIf { it.isNotEmpty() }, sourceUrl, ambient.takeIf { it }, description, rated.takeIf { it })
+        SidecarMetadata(title, creator, levels.takeIf { it.isNotEmpty() || rated }, sourceUrl, ambient.takeIf { it }, description, rated.takeIf { it })
 
     companion object {
         /** Cover, die im Datenordner statt auf dem NAS liegen (erzeugte Video-Vorschauen). */
@@ -496,6 +525,7 @@ class LibraryScanner(
         val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v")
         val MEDIA_EXTENSIONS = AUDIO_EXTENSIONS + VIDEO_EXTENSIONS
         val IMAGE_EXTENSIONS = listOf("jpg", "jpeg", "png", "webp")
+        private val HTTP_URL = Regex("^https?://", RegexOption.IGNORE_CASE)
         private val FOLDER_COVER_NAMES = listOf("cover", "folder")
         private val TRAILING_ID = Regex("\\s*\\[[A-Za-z0-9_-]{6,}]$")
 

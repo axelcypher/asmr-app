@@ -206,6 +206,9 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         setLevels(id, levelsOf(id).filterKeys { it.lowercase() !in names } + changes)
     }
 
+    suspend fun setSourceKey(id: Long, sourceKey: String) =
+        db.tx { update("UPDATE items SET source_key = ? WHERE id = ?", sourceKey, id) }
+
     suspend fun setRated(id: Long, rated: Boolean) = db.tx { update("UPDATE items SET is_rated = ? WHERE id = ?", rated, id) }
 
     /** Setzt alles, was in der Metadaten-Datei steht, auf den Stand von [record] zurück. */

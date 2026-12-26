@@ -122,7 +122,7 @@ fun main() {
 /** Das Konto der Agenten; ein vorhandenes behält seine Rechte, ein fehlendes wird Admin ohne Passwort. */
 internal suspend fun agentUser(users: UserStore, username: String, log: org.slf4j.Logger): UserRecord {
     val user = users.byUsername(username) ?: users.create(username, password = null, isAdmin = true)
-    if (!user.isAdmin) log.warn("Konto {} ist kein Admin: Agenten können die Bibliothek nur lesen", username)
+    if (!user.isAdmin) log.warn("Konto {} ist kein Admin: Agenten können nur lesen und Importe starten", username)
     return user
 }
 

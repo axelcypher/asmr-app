@@ -113,10 +113,11 @@ class LinkStore(private val uploadDir: Path, private val now: () -> Long = Syste
     }
 
     /** Uploads liegen zunächst auf der Platte der Datenbank und dürfen sie nicht füllen. */
-    fun checkRoom(bytes: Long) {
+    fun checkRoom(bytes: Long, isNew: Boolean = true) {
         if (uploadDir.createDirectories().toFile().usableSpace - bytes < RESERVED_BYTES) {
             throw ApiException(HttpStatusCode.InsufficientStorage, "Auf dem Server ist nicht genug Platz")
         }
+        if (!isNew) return
         val open = Files.newDirectoryStream(uploadDir, "*.part").use { it.count() }
         if (open >= MAX_OPEN_UPLOADS) {
             throw ApiException(HttpStatusCode.ServiceUnavailable, "Gerade laufen zu viele Uploads, bitte gleich noch einmal versuchen")
@@ -240,7 +241,7 @@ fun Route.linkRoutes(services: Services) {
             if (offset != 0L && offset != received) {
                 throw ApiException(HttpStatusCode.Conflict, "Falscher offset, angekommen sind $received Bytes")
             }
-            if (received == 0L) withContext(Dispatchers.IO) { services.links.checkRoom(call.request.contentLength() ?: 0) }
+            withContext(Dispatchers.IO) { services.links.checkRoom(call.request.contentLength() ?: 0, isNew = received == 0L) }
             call.receiveInto(upload.file, services.maxUploadBytes, offset)
             if (call.request.queryParameters["complete"] == "false") {
                 return@put call.respond(UploadProgressDto(withContext(Dispatchers.IO) { upload.file.fileSize() }))

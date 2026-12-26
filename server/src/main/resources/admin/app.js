@@ -421,7 +421,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
     h('label', { class: 'muted small' }, 'Ordner (verschiebt die Datei auf dem NAS)'), folder,
     categoryGroups(categoryBoxes),
     h('h3', {}, 'Trigger-Matrix'), matrix,
-    item.sourceUrl && h('p', { class: 'small' }, 'Quelle: ', h('a', { href: item.sourceUrl, target: '_blank', rel: 'noreferrer' }, item.sourceUrl)),
+    /^https?:/i.test(item.sourceUrl || '') && h('p', { class: 'small' }, 'Quelle: ', h('a', { href: item.sourceUrl, target: '_blank', rel: 'noreferrer' }, item.sourceUrl)),
     h('div', { class: 'row' },
       h('button', { class: 'primary', onclick: async () => { if (await run(save, 'Gespeichert') !== undefined) { await onSaved(); trackEditor(panel, id, onSaved, onClose); } } }, 'Speichern'),
       h('span', { class: 'grow' }),

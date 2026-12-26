@@ -84,7 +84,7 @@ fun Route.triggerRoutes(services: Services) = route("/admin/triggers") {
         if (request.groupId != null && !catalog.groupExists(request.groupId!!)) notFound()
         catalog.updateTrigger(trigger.id, name, request.groupId?.takeIf { it != trigger.groupId })
         if (name != null) {
-            services.items.renameTag(trigger.name, name).forEach { services.scanner.saveMetadata(it) }
+            services.scanner.changeTracks { services.items.renameTag(trigger.name, name) }
         }
         call.respond(HttpStatusCode.NoContent)
     }
@@ -95,7 +95,7 @@ fun Route.triggerRoutes(services: Services) = route("/admin/triggers") {
         val trigger = catalog.trigger(call.longParameter("id")) ?: notFound()
         catalog.deleteTrigger(trigger.id)
         if (call.request.queryParameters["purge"] == "true") {
-            services.items.removeTag(trigger.name).forEach { services.scanner.saveMetadata(it) }
+            services.scanner.changeTracks { services.items.removeTag(trigger.name) }
         }
         call.respond(HttpStatusCode.NoContent)
     }
