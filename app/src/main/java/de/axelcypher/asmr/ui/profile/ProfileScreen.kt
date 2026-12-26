@@ -1,25 +1,36 @@
 package de.axelcypher.asmr.ui.profile
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -32,10 +43,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -43,14 +67,30 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.axelcypher.asmr.BuildConfig
 import de.axelcypher.asmr.api.UserDto
+import de.axelcypher.asmr.data.settings.UpdateChannel
 import de.axelcypher.asmr.ui.AppIcons
+import de.axelcypher.asmr.update.AppUpdate
 import kotlinx.coroutines.launch
 
 private const val MIN_PASSWORD_LENGTH = 10
 
+/** Alles auf der Profilseite, was nicht zum Konto gehört: Downloads, Importe und App-Updates. */
+class AppSection(
+    val downloads: Int,
+    val runningImports: Int,
+    val channel: UpdateChannel,
+    val update: AppUpdate?,
+    val isDownloadingUpdate: Boolean,
+    val onDownloads: () -> Unit,
+    val onImports: () -> Unit,
+    val onChannel: (UpdateChannel) -> Unit,
+    val onCheckUpdate: () -> Unit,
+    val onInstallUpdate: () -> Unit,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProfileScreen(viewModel: ProfileViewModel, onClose: () -> Unit) {
+fun ProfileScreen(viewModel: ProfileViewModel, app: AppSection, onClose: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
@@ -75,138 +115,266 @@ fun ProfileScreen(viewModel: ProfileViewModel, onClose: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(bottom = 24.dp),
         ) {
             val me = state.me
-            if (me != null) {
-                Text(me.displayName ?: me.username, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "@${me.username}" + if (me.isAdmin) " · Admin" else "",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                PasswordCard(hasPassword = me.hasPassword, busy = state.isBusy, onChange = viewModel::changePassword)
-                if (state.sources.isNotEmpty()) {
-                    SourcesSection(state.sources, state.isBusy, onConnect = { context.startActivity(SourceLoginActivity.intent(context, it)) }, onDisconnect = viewModel::disconnectSource)
-                }
-                if (me.isAdmin) AdminCard(me, state.users, state.isBusy, viewModel)
+            if (me != null) ProfileHeader(me)
+
+            SectionLabel("Inhalte")
+            ProfileRow("Heruntergeladen", if (app.downloads == 1) "1 Track" else "${app.downloads} Tracks", onClick = app.onDownloads) { Chevron() }
+            ProfileRow(
+                "Importe",
+                when (app.runningImports) {
+                    0 -> "Gerade läuft keiner"
+                    1 -> "1 läuft"
+                    else -> "${app.runningImports} laufen"
+                },
+                onClick = app.onImports,
+            ) { Chevron() }
+
+            SectionDivider()
+            SectionLabel("App")
+            UpdateRows(app)
+
+            SectionDivider()
+            SectionLabel("Konto")
+            if (me != null) PasswordSection(hasPassword = me.hasPassword, busy = state.isBusy, onChange = viewModel::changePassword)
+            ProfileRow("Abmelden", onClick = viewModel::logout)
+
+            if (state.sources.isNotEmpty()) {
+                SectionDivider()
+                SourcesSection(state.sources, state.isBusy, onConnect = { context.startActivity(SourceLoginActivity.intent(context, it)) }, onDisconnect = viewModel::disconnectSource)
             }
-            OutlinedButton(onClick = viewModel::logout, modifier = Modifier.fillMaxWidth()) { Text("Abmelden") }
-            DiagnosticsCard()
+            if (me != null && me.isAdmin) {
+                SectionDivider()
+                AdminSection(me, state.users, state.isBusy, viewModel)
+            }
+
+            SectionDivider()
+            DiagnosticsSection()
+        }
+    }
+}
+
+@Composable
+private fun ProfileHeader(me: UserDto) {
+    val name = me.displayName ?: me.username
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+        Text(name, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Light)
+        val details = listOfNotNull("@${me.username}".takeIf { name != me.username }, "Admin".takeIf { me.isAdmin })
+        if (details.isNotEmpty()) {
             Text(
-                "App-Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.bodySmall,
+                details.joinToString(" · "),
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
 }
 
-/** Bildfehler und ein Test, der ein Cover am Cache vorbei über denselben Bildlader lädt. */
 @Composable
-private fun DiagnosticsCard() {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val container = (context.applicationContext as de.axelcypher.asmr.AsmrApp).container
-    val errors by container.imageErrors.collectAsStateWithLifecycle()
-    var result by remember { mutableStateOf<String?>(null) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Diagnose", style = MaterialTheme.typography.titleMedium)
-            Text("Letzte Bildfehler", style = MaterialTheme.typography.titleSmall)
-            if (errors.isEmpty()) Text("Keine", style = MaterialTheme.typography.bodySmall)
-            errors.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-            OutlinedButton(onClick = {
-                result = "Läuft …"
-                scope.launch {
-                    result = runCatching {
-                        val session = container.sessionStore.current() ?: return@runCatching "Nicht angemeldet"
-                        val home = container.asmrClient.home()
-                        val item = (home.favorites + home.ambient).firstOrNull { it.hasCover }
-                            ?: return@runCatching "Kein Track mit Cover in der Übersicht"
-                        val url = de.axelcypher.asmr.data.api.AsmrClient.coverUrl(session.serverUrl, item.id)
-                        val request = coil3.request.ImageRequest.Builder(context)
-                            .data(url)
-                            .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
-                            .diskCachePolicy(coil3.request.CachePolicy.DISABLED)
-                            .build()
-                        when (val r = coil3.SingletonImageLoader.get(context).execute(request)) {
-                            is coil3.request.SuccessResult -> "OK: ${r.image.width}×${r.image.height} von $url"
-                            is coil3.request.ErrorResult -> "Fehler bei $url: ${r.throwable}"
-                        }
-                    }.getOrElse { "Fehler: $it" }
-                }
-            }) { Text("Bild testen") }
-            result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+internal fun SectionLabel(text: String) = Text(
+    text,
+    style = MaterialTheme.typography.titleSmall,
+    color = MaterialTheme.colorScheme.primary,
+    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp).semantics { heading() },
+)
+
+@Composable
+private fun SectionDivider() = HorizontalDivider(
+    Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+)
+
+@Composable
+private fun Chevron(modifier: Modifier = Modifier) =
+    Icon(AppIcons.ArrowRight, null, modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+
+/** Eine Zeile der Profilseite: Titel, darunter ein Zustand, rechts Platz für Knopf oder Pfeil. */
+@Composable
+internal fun ProfileRow(
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    trailing: @Composable () -> Unit = {},
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .then(if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick))
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
+            if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = subtitleColor)
         }
+        trailing()
     }
 }
 
 @Composable
-private fun PasswordCard(hasPassword: Boolean, busy: Boolean, onChange: (String?, String, () -> Unit) -> Unit) {
+private fun UpdateRows(app: AppSection) {
+    val nightly = app.channel == UpdateChannel.NIGHTLY
+    ProfileRow("Update-Kanal", if (nightly) "Jede neue Änderung sofort" else "Nur fertige Versionen") {
+        ChannelSwitch(app.channel, app.onChannel)
+    }
+    val installed = "Installiert: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+    ProfileRow("Nach Updates suchen", installed, onClick = app.onCheckUpdate)
+    if (app.update != null) {
+        ProfileRow("Update verfügbar", app.update.versionName) {
+            if (app.isDownloadingUpdate) {
+                CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 3.dp)
+            } else {
+                TextButton(onClick = app.onInstallUpdate) { Text("Installieren") }
+            }
+        }
+    }
+}
+
+/** Flacher Umschalter: sichtbar 32 dp hoch, Tippfläche 48 dp. */
+@Composable
+private fun ChannelSwitch(selected: UpdateChannel, onSelect: (UpdateChannel) -> Unit) {
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    Row(
+        Modifier
+            .selectableGroup()
+            .drawBehind {
+                val height = 32.dp.toPx()
+                drawRoundRect(track, Offset(0f, (size.height - height) / 2), Size(size.width, height), CornerRadius(height / 2))
+            },
+    ) {
+        listOf(UpdateChannel.STABLE to "Stabil", UpdateChannel.NIGHTLY to "Nightly").forEach { (channel, label) ->
+            val active = channel == selected
+            Box(
+                Modifier
+                    .height(48.dp)
+                    .clip(CircleShape)
+                    .selectable(active, role = Role.RadioButton) { if (!active) onSelect(channel) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .height(32.dp)
+                        .clip(CircleShape)
+                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Bildfehler und ein Test, der ein Cover am Cache vorbei über denselben Bildlader lädt. */
+@Composable
+private fun DiagnosticsSection() {
+    val context = LocalContext.current
+    val container = (context.applicationContext as de.axelcypher.asmr.AsmrApp).container
+    val errors by container.imageErrors.collectAsStateWithLifecycle()
+    var result by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    SectionLabel("Diagnose")
+    ProfileRow("Bild testen", if (errors.isEmpty()) "Letzte Bildfehler: keine" else "Letzte Bildfehler:", onClick = {
+        result = "Läuft …"
+        scope.launch {
+            result = runCatching {
+                val session = container.sessionStore.current() ?: return@runCatching "Nicht angemeldet"
+                val home = container.asmrClient.home()
+                val item = (home.favorites + home.ambient).firstOrNull { it.hasCover }
+                    ?: return@runCatching "Kein Track mit Cover in der Übersicht"
+                val url = de.axelcypher.asmr.data.api.AsmrClient.coverUrl(session.serverUrl, item.id)
+                val request = coil3.request.ImageRequest.Builder(context)
+                    .data(url)
+                    .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
+                    .diskCachePolicy(coil3.request.CachePolicy.DISABLED)
+                    .build()
+                when (val r = coil3.SingletonImageLoader.get(context).execute(request)) {
+                    is coil3.request.SuccessResult -> "OK: ${r.image.width}×${r.image.height} von $url"
+                    is coil3.request.ErrorResult -> "Fehler bei $url: ${r.throwable}"
+                }
+            }.getOrElse { "Fehler: $it" }
+        }
+    })
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        errors.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/** Zeile, die beim Antippen das Formular aufklappt. */
+@Composable
+private fun PasswordSection(hasPassword: Boolean, busy: Boolean, onChange: (String?, String, () -> Unit) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    ProfileRow(
+        if (hasPassword) "Passwort ändern" else "Passwort festlegen",
+        if (hasPassword) null else "Dein Konto meldet sich per SSO an. Mit einem Passwort geht es auch ohne.",
+        modifier = Modifier.semantics { stateDescription = if (open) "Ausgeklappt" else "Eingeklappt" },
+        onClick = { open = !open },
+    ) { Chevron(Modifier.rotate(if (open) 90f else 0f)) }
+    if (open) PasswordForm(hasPassword, busy) { current, new -> onChange(current, new) { open = false } }
+}
+
+@Composable
+private fun PasswordForm(hasPassword: Boolean, busy: Boolean, onSave: (String?, String) -> Unit) {
     var current by remember { mutableStateOf("") }
     var new by remember { mutableStateOf("") }
     var repeat by remember { mutableStateOf("") }
     val mismatch = repeat.isNotEmpty() && new != repeat
     val tooShort = new.isNotEmpty() && new.length < MIN_PASSWORD_LENGTH
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (hasPassword) "Passwort ändern" else "Passwort festlegen", style = MaterialTheme.typography.titleMedium)
-            if (!hasPassword) {
-                Text(
-                    "Dein Konto meldet sich per SSO an. Mit einem Passwort geht es auch ohne.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (hasPassword) PasswordField("Aktuelles Passwort", current) { current = it }
-            PasswordField("Neues Passwort", new, error = if (tooShort) "Mindestens $MIN_PASSWORD_LENGTH Zeichen" else null) { new = it }
-            PasswordField("Wiederholen", repeat, error = if (mismatch) "Stimmt nicht überein" else null) { repeat = it }
-            Button(
-                onClick = {
-                    onChange(current.takeIf { hasPassword }, new) {
-                        current = ""
-                        new = ""
-                        repeat = ""
-                    }
-                },
-                enabled = !busy && new.length >= MIN_PASSWORD_LENGTH && new == repeat && (!hasPassword || current.isNotEmpty()),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Speichern") }
-        }
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (hasPassword) PasswordField("Aktuelles Passwort", current) { current = it }
+        PasswordField("Neues Passwort", new, error = if (tooShort) "Mindestens $MIN_PASSWORD_LENGTH Zeichen" else null) { new = it }
+        PasswordField("Wiederholen", repeat, error = if (mismatch) "Stimmt nicht überein" else null) { repeat = it }
+        Button(
+            onClick = { onSave(current.takeIf { hasPassword }, new) },
+            enabled = !busy && new.length >= MIN_PASSWORD_LENGTH && new == repeat && (!hasPassword || current.isNotEmpty()),
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Speichern") }
     }
 }
 
 @Composable
-private fun AdminCard(me: UserDto, users: List<UserDto>, busy: Boolean, viewModel: ProfileViewModel) {
+private fun AdminSection(me: UserDto, users: List<UserDto>, busy: Boolean, viewModel: ProfileViewModel) {
     var showCreate by remember { mutableStateOf(false) }
     var toDelete by remember { mutableStateOf<UserDto?>(null) }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Verwaltung", style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(onClick = viewModel::scanLibrary, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Medienordner jetzt scannen")
+    SectionLabel("Verwaltung")
+    ProfileRow("Medienordner jetzt scannen", enabled = !busy, onClick = viewModel::scanLibrary)
+    Text(
+        "Konten",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
+    )
+    users.forEach { user ->
+        ProfileRow(
+            user.username,
+            listOfNotNull("Admin".takeIf { user.isAdmin }, "nur SSO".takeIf { !user.hasPassword }).joinToString(" · "),
+        ) {
+            if (user.id != me.id) {
+                TextButton(
+                    onClick = { toDelete = user },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("Löschen") }
             }
-            HorizontalDivider()
-            Text("Konten", style = MaterialTheme.typography.titleSmall)
-            users.forEach { user ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(user.username)
-                        Text(
-                            listOfNotNull(
-                                "Admin".takeIf { user.isAdmin },
-                                "nur SSO".takeIf { !user.hasPassword },
-                            ).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (user.id != me.id) TextButton(onClick = { toDelete = user }) { Text("Löschen") }
-                }
-            }
-            OutlinedButton(onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth()) { Text("Konto anlegen") }
         }
+    }
+    ProfileRow("Konto anlegen", titleColor = MaterialTheme.colorScheme.primary, onClick = { showCreate = true }) {
+        Icon(AppIcons.Add, null, tint = MaterialTheme.colorScheme.primary)
     }
 
     if (showCreate) CreateUserDialog(onCreate = { name, pw, admin ->

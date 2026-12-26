@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,10 +25,10 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -42,12 +43,14 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +59,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -77,8 +81,8 @@ import de.axelcypher.asmr.ui.imports.ImportsSheet
 import de.axelcypher.asmr.ui.player.LayerPickerSheet
 import de.axelcypher.asmr.ui.player.NowPlayingBar
 import de.axelcypher.asmr.ui.player.PlayerScreen
-import de.axelcypher.asmr.ui.player.Tab
 import de.axelcypher.asmr.ui.player.scrim
+import de.axelcypher.asmr.ui.profile.AppSection
 import de.axelcypher.asmr.ui.profile.ProfileScreen
 import de.axelcypher.asmr.ui.profile.ProfileViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -122,13 +126,15 @@ fun LibraryScreen(
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
 
-    var tab by rememberSaveable { mutableStateOf(Tab.Library) }
+    var showProfile by rememberSaveable { mutableStateOf(false) }
     var folderView by rememberSaveable { mutableStateOf(false) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var tracksOpen by remember { mutableStateOf(false) }
     var showDownloads by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<LibraryDialog?>(null) }
-    var menuOpen by remember { mutableStateOf(false) }
+    var addMenuOpen by remember { mutableStateOf(false) }
+    // Merkt sich beim Wechsel zu Profil, Downloads oder Player, wie weit gescrollt war.
+    val screens = rememberSaveableStateHolder()
     var showFilters by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
@@ -215,7 +221,7 @@ fun LibraryScreen(
     }
 
     val detail = state.detail
-    BackHandler(enabled = tab == Tab.Library && !showDownloads && (detail != null || folderView || state.search.isActive)) {
+    BackHandler(enabled = !showProfile && !showDownloads && (detail != null || folderView || state.search.isActive)) {
         when {
             detail != null -> viewModel.closeDetail()
             folderView && state.path.isNotEmpty() -> viewModel.up()
@@ -229,7 +235,7 @@ fun LibraryScreen(
     Scaffold(
         modifier = Modifier.scrim(tracksOpen),
         topBar = {
-            if (tab == Tab.Library && !showDownloads) {
+            if (!showProfile && !showDownloads) {
                 TopAppBar(
                     title = {
                         val title = detail?.title(state)
@@ -244,29 +250,20 @@ fun LibraryScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { dialog = LibraryDialog.Import }) { Icon(AppIcons.Add, "Importieren") }
                         Box {
-                            IconButton(onClick = { menuOpen = true }) { Icon(AppIcons.MoreVert, "Menü") }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                if (state.isAdmin && folderView) {
-                                    MenuEntry("Neuer Ordner") { menuOpen = false; dialog = LibraryDialog.NewFolder }
-                                }
-                                MenuEntry("Heruntergeladen") { menuOpen = false; showDownloads = true }
-                                MenuEntry("Importe" + if (state.runningImports > 0) " (${state.runningImports} laufen)" else "") {
-                                    menuOpen = false
-                                    dialog = LibraryDialog.Imports
-                                    viewModel.refreshImports()
-                                }
-                                MenuEntry("Aktualisieren") { menuOpen = false; viewModel.reload(); viewModel.loadHome() }
-                                MenuEntry("Update-Kanal: " + if (channel == UpdateChannel.STABLE) "Stabil" else "Nightly") {
-                                    menuOpen = false
-                                    viewModel.setUpdateChannel(
-                                        if (channel == UpdateChannel.STABLE) UpdateChannel.NIGHTLY else UpdateChannel.STABLE,
-                                    )
-                                }
-                                MenuEntry("Nach Updates suchen") { menuOpen = false; viewModel.checkForUpdate(manual = true) }
+                            val canCreateFolder = state.isAdmin && folderView && detail == null
+                            IconButton(onClick = { if (canCreateFolder) addMenuOpen = true else dialog = LibraryDialog.Import }) {
+                                Icon(AppIcons.Add, if (canCreateFolder) "Hinzufügen" else "Importieren")
+                            }
+                            DropdownMenu(expanded = addMenuOpen, onDismissRequest = { addMenuOpen = false }) {
+                                MenuEntry("Importieren") { addMenuOpen = false; dialog = LibraryDialog.Import }
+                                MenuEntry("Neuer Ordner") { addMenuOpen = false; dialog = LibraryDialog.NewFolder }
                             }
                         }
+                        IconButton(onClick = {
+                            viewModel.refreshImports()
+                            showProfile = true
+                        }) { Icon(AppIcons.AccountCircle, "Profil", Modifier.size(28.dp)) }
                     },
                 )
             }
@@ -275,11 +272,6 @@ fun LibraryScreen(
             NowPlayingBar(
                 engine = engine,
                 coverUrl = playerCover,
-                tab = tab,
-                onTab = {
-                    tab = it
-                    showDownloads = false
-                },
                 onOpenPlayer = { showPlayer = true },
                 onPickLayer = pickLayer,
                 tracksOpen = tracksOpen,
@@ -290,13 +282,9 @@ fun LibraryScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            when {
-                tab == Tab.Profile -> ProfileScreen(
-                    viewModel { ProfileViewModel(client) },
-                    onClose = { tab = Tab.Library },
-                )
-
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+            val screen = if (showDownloads) "downloads" else if (showProfile) "profile" else "library"
+            screens.SaveableStateProvider(screen) { when {
                 showDownloads -> DownloadsScreen(
                     offline = offline,
                     onPlay = ::play,
@@ -305,7 +293,27 @@ fun LibraryScreen(
                     bottomBar = {},
                 )
 
-                detail != null -> DetailContent(
+                showProfile -> ProfileScreen(
+                    viewModel { ProfileViewModel(client) },
+                    AppSection(
+                        downloads = downloads.values.count { it.downloaded },
+                        runningImports = state.runningImports,
+                        channel = channel,
+                        update = state.update,
+                        isDownloadingUpdate = state.isDownloadingUpdate,
+                        onDownloads = { showDownloads = true },
+                        onImports = {
+                            dialog = LibraryDialog.Imports
+                            viewModel.refreshImports()
+                        },
+                        onChannel = viewModel::setUpdateChannel,
+                        onCheckUpdate = { viewModel.checkForUpdate(manual = true) },
+                        onInstallUpdate = viewModel::installUpdate,
+                    ),
+                    onClose = { showProfile = false },
+                )
+
+                detail != null -> Refreshable(state, viewModel) { DetailContent(
                     detail, state, cards,
                     DetailCallbacks(
                         onPlay = ::play,
@@ -323,13 +331,13 @@ fun LibraryScreen(
                             dialog = LibraryDialog.PlaylistAccess(it)
                         },
                     ),
-                )
+                ) }
 
                 else -> Column(Modifier.fillMaxSize()) {
                     UpdateBanner(state, viewModel)
                     if (folderView) {
                         if (state.breadcrumbs.isNotEmpty()) Breadcrumbs(state.breadcrumbs, onOpen = viewModel::open)
-                        FolderContent(
+                        Refreshable(state, viewModel) { FolderContent(
                             state = state,
                             cards = cards,
                             viewModel = viewModel,
@@ -351,7 +359,7 @@ fun LibraryScreen(
                                     }
                                 }
                             },
-                        )
+                        ) }
                     } else if (state.home == null && state.offline) {
                         OfflineHint(viewModel, onShowDownloads = { showDownloads = true })
                     } else {
@@ -367,8 +375,8 @@ fun LibraryScreen(
                         if (state.search.isActive) {
                             SearchResults(state.searchResults, state.isSearching, cards, onPlay = ::play, onItemAction = ::onItemAction)
                         } else {
-                            HomeContent(
-                            state.home, cards,
+                            Refreshable(state, viewModel) { HomeContent(
+                            state.home, state.homeFailed, cards,
                             HomeCallbacks(
                                 onCreator = { viewModel.openDetail(Detail.Creator(it)) },
                                 onPlay = ::play,
@@ -381,11 +389,11 @@ fun LibraryScreen(
                                 onNewCategory = { ambient -> dialog = LibraryDialog.CategoryEdit(null, ambient) },
                             ),
                             footer = { SubtleLink("Ordneransicht") { folderView = true } },
-                        )
+                        ) }
                         }
                     }
                 }
-            }
+            } }
         }
     }
 
@@ -405,6 +413,13 @@ fun LibraryScreen(
     })
 }
 
+/** Nach unten ziehen lädt Ordner und Übersicht neu. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Refreshable(state: LibraryUiState, viewModel: LibraryViewModel, content: @Composable () -> Unit) {
+    PullToRefreshBox(state.isRefreshing, onRefresh = viewModel::refresh, modifier = Modifier.fillMaxSize()) { content() }
+}
+
 /** Unauffälliger Wechsel zwischen Übersicht und Ordneransicht, jeweils am Ende der Liste. */
 @Composable
 fun SubtleLink(label: String, onClick: () -> Unit) {
@@ -418,14 +433,12 @@ fun SubtleLink(label: String, onClick: () -> Unit) {
 @Composable
 private fun UpdateBanner(state: LibraryUiState, viewModel: LibraryViewModel) {
     val update = state.update ?: return
-    Card(Modifier.fillMaxWidth().padding(12.dp)) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Update verfügbar: ${update.versionName}", modifier = Modifier.weight(1f))
-            if (state.isDownloadingUpdate) {
-                CircularProgressIndicator(Modifier.padding(4.dp))
-            } else {
-                Button(onClick = viewModel::installUpdate) { Text("Installieren") }
-            }
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Update verfügbar: ${update.versionName}", modifier = Modifier.weight(1f))
+        if (state.isDownloadingUpdate) {
+            CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 3.dp)
+        } else {
+            TextButton(onClick = viewModel::installUpdate) { Text("Installieren") }
         }
     }
 }
@@ -611,10 +624,11 @@ private fun FolderContent(
             state.isLoading && state.folders.isEmpty() && state.items.isEmpty() ->
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
 
+            // Scrollbar, damit die Geste zum Aktualisieren auch ohne Inhalte ankommt.
             error != null -> Column(
-                Modifier.align(Alignment.Center).padding(32.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
             ) {
                 Text(if (state.offline) "Server nicht erreichbar" else error, color = MaterialTheme.colorScheme.error)
                 Button(onClick = viewModel::reload) { Text("Erneut versuchen") }
@@ -622,8 +636,9 @@ private fun FolderContent(
             }
 
             state.folders.isEmpty() && state.items.isEmpty() -> Column(
-                Modifier.align(Alignment.Center).padding(32.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(if (state.path.isEmpty()) "Noch keine Inhalte" else "Dieser Ordner ist leer")
                 if (state.path.isEmpty()) {
@@ -631,12 +646,14 @@ private fun FolderContent(
                         "Über + eine URL importieren oder in der YouTube-App \"Teilen\" → ASMR Player.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
 
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 150.dp),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
