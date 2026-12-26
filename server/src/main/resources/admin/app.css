@@ -131,7 +131,7 @@ dialog::backdrop { background: #000a; }
 .skip-state button { padding: 5px 10px; }
 .skip-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .skip-actions button { padding: 7px 4px; }
-.skip-block { position: absolute; top: 0; bottom: 0; min-width: 2px; background: repeating-linear-gradient(135deg, var(--bg) 0 5px, var(--surface-2) 5px 10px); }
+.skip-block { position: absolute; top: 0; bottom: 0; min-width: 3px; background: repeating-linear-gradient(135deg, var(--bg) 0 5px, var(--muted) 5px 7px); }
 .skip-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }
 .skip-steps { display: flex; align-items: center; justify-content: center; gap: 4px; }
 .skip-now { min-width: 76px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -141,7 +141,7 @@ dialog::backdrop { background: #000a; }
 .skip-row { display: flex; align-items: center; gap: 3px; padding: 4px 0; white-space: nowrap; }
 .skip-row .check { margin-left: auto; }
 .skip-row.active { background: var(--primary-soft); }
-.check-icon { font-size: 10px; }
+.check-icon { font-size: 10px; margin-right: 4px; }
 .skip-row:not(.active) .check-icon { display: none; }
 .skip-row button.plain { padding: 5px 4px; }
 .skip-row + .skip-row { border-top: 1px solid var(--line); }
@@ -155,7 +155,7 @@ button.plain { background: none; border-color: transparent; padding: 5px 7px; co
   .skip-row { gap: 0; justify-content: space-between; }
   .skip-row .until, .check-label { display: none; }
   .skip-row:not(.active) .check-icon { display: inline; }
-  .check-icon { font-size: 14px; }
+  .check-icon { font-size: 14px; margin-right: 0; }
   .skip-row button.plain, .skip-steps button.plain { min-height: 40px; padding: 5px 3px; }
   .skip-row .check { margin-left: 0; min-width: 24px; }
   .skip-row button:last-child { min-width: 24px; }
