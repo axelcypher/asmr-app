@@ -310,7 +310,10 @@ fun LibraryScreen(
                         onCheckUpdate = { viewModel.checkForUpdate(manual = true) },
                         onInstallUpdate = viewModel::installUpdate,
                     ),
-                    onClose = { showProfile = false },
+                    onClose = {
+                        showProfile = false
+                        screens.removeState("profile")
+                    },
                 )
 
                 detail != null -> Refreshable(state, viewModel) { DetailContent(
@@ -361,7 +364,7 @@ fun LibraryScreen(
                             },
                         ) }
                     } else if (state.home == null && state.offline) {
-                        OfflineHint(viewModel, onShowDownloads = { showDownloads = true })
+                        Refreshable(state, viewModel) { OfflineHint(viewModel, onShowDownloads = { showDownloads = true }) }
                     } else {
                         SearchBar(
                             state.search,
@@ -446,7 +449,7 @@ private fun UpdateBanner(state: LibraryUiState, viewModel: LibraryViewModel) {
 @Composable
 private fun OfflineHint(viewModel: LibraryViewModel, onShowDownloads: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(32.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
