@@ -154,6 +154,10 @@ fun LibraryScreen(
         engine.playAmbient(item)?.let { slot -> viewModel.showMessage("Spur ${trackNumber(slot)}: ${item.title}") }
     }
     fun setLayer(slot: Int, item: ItemDto) {
+        if (engine.runsAsMain(item)) {
+            viewModel.showMessage("${item.title} läuft schon auf Spur 1")
+            return
+        }
         engine.setLayer(slot, item)
         val waits = if (engine.wantsToPlay) "" else " (startet, sobald etwas läuft)"
         viewModel.showMessage("Spur ${trackNumber(slot)}: ${item.title}$waits")
@@ -534,7 +538,7 @@ private fun LibraryDialogs(
             load = viewModel::layerSounds,
             trackOf = { item ->
                 engine.layers.value.indexOfFirst { it?.item?.id == item.id }.takeIf { it >= 0 }?.let(::trackNumber)
-                    ?: 1.takeIf { engine.player.value.current?.id == item.id }
+                    ?: 1.takeIf { engine.runsAsMain(item) }
             },
             coverUrl = coverUrl,
             onPick = {

@@ -48,7 +48,7 @@ import kotlinx.coroutines.delay
 fun LayerPickerSheet(
     slot: Int,
     load: suspend (query: String) -> LayerSounds,
-    /** Nummer der Zusatzspur, auf der ein Sound schon liegt. */
+    /** Nummer der Spur, auf der ein Sound schon liegt; die Hauptspur (1) ist nicht wählbar. */
     trackOf: (ItemDto) -> Int?,
     coverUrl: (ItemDto) -> String?,
     onPick: (ItemDto) -> Unit,
@@ -67,7 +67,7 @@ fun LayerPickerSheet(
 fun LayerPicker(
     slot: Int,
     load: suspend (query: String) -> LayerSounds,
-    /** Nummer der Zusatzspur, auf der ein Sound schon liegt. */
+    /** Nummer der Spur, auf der ein Sound schon liegt; die Hauptspur (1) ist nicht wählbar. */
     trackOf: (ItemDto) -> Int?,
     coverUrl: (ItemDto) -> String?,
     onPick: (ItemDto) -> Unit,
@@ -126,7 +126,7 @@ fun LayerPicker(
 @Composable
 private fun SoundRow(item: ItemDto, coverUrl: String?, track: Int?, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().clickable(enabled = track != 1, onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Cover(coverUrl, AppIcons.Music, Modifier.size(48.dp), RoundedCornerShape(8.dp))

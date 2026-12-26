@@ -219,6 +219,53 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun `play der session ohne hauptspur stuerzt mit zusatzspur nicht ab`() {
+        engine.setLayer(0, item(2))
+        idle()
+        playLikeHeadset()
+        assertFalse(engine.sessionPlayer.isPlaying)
+    }
+
+    @Test
+    fun `zusatzspur nach play der session ohne hauptspur stuerzt nicht ab`() {
+        playLikeHeadset()
+        engine.setLayer(0, item(2))
+        idle()
+        engine.play(listOf(item(1)), 0)
+        until("beide laufen") { status() == listOf(Playing, Playing, null) }
+    }
+
+    /** Wie eine MediaSession bei der Play-Taste: erst vorbereiten, dann starten. */
+    private fun playLikeHeadset() {
+        engine.sessionPlayer.prepare()
+        engine.sessionPlayer.play()
+        idle()
+        assertEquals(Player.STATE_ENDED, engine.sessionPlayer.playbackState)
+    }
+
+    @Test
+    fun `beendete hauptspur laesst sich neben zusatzspuren neu starten`() {
+        startThree()
+        engine.seekTo((SECONDS - 1) * 1_000L)
+        until("Hauptspur zu Ende") { status() == listOf(Ended, Playing, Playing) }
+        engine.previous()
+        until("von vorne") { status() == listOf(Playing, Playing, Playing) }
+
+        engine.seekTo((SECONDS - 1) * 1_000L)
+        until("wieder zu Ende") { status() == listOf(Ended, Playing, Playing) }
+        assertNull(engine.playAmbient(item(1)))
+        until("Kachel startet sie neu") { status() == listOf(Playing, Playing, Playing) }
+    }
+
+    @Test
+    fun `als hauptspur gestarteter sound laeuft nicht zugleich als zusatzspur`() {
+        startThree()
+        engine.play(listOf(item(3)), 0)
+        until("Spur 3 aus") { status() == listOf(Playing, Playing, Off) }
+        assertTrue(engine.runsAsMain(item(3)))
+    }
+
+    @Test
     fun `kurzer ausfall beendet keine spur`() {
         repeat(2) { failures += notFound() }
         failures += IOException("WLAN weg")
@@ -229,7 +276,7 @@ class PlaybackEngineTest {
     fun `dauerhaft abgelehnte spur versucht es langsam weiter`() {
         repeat(12) { failures += notFound() }
         engine.play(listOf(item(1)), 0)
-        until("aufgegeben") { engine.mainPlayer.playerError != null }
+        until("als defekt gezeigt") { status()[0] == Error }
         until("nach einer Minute wieder da") { status()[0] == Playing }
     }
 

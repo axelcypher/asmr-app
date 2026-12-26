@@ -33,7 +33,8 @@ class MixSessionPlayer(
         val state = super.getState()
         // Defekt nur, solange abgespielt wird: nach einer Pause soll Play die Hauptspur neu laden.
         val replaced = state.playbackState == Player.STATE_ENDED || (state.playerError != null && state.playWhenReady)
-        if (!replaced || !hasLayers()) return state
+        // Ohne Titel lässt Media3 nur "beendet" oder "untätig" zu.
+        if (!replaced || player.mediaItemCount == 0 || !hasLayers()) return state
         return state.buildUpon()
             .setPlayerError(null)
             .setPlaybackState(Player.STATE_READY)

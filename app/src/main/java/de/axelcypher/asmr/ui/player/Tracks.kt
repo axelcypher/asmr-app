@@ -202,7 +202,7 @@ fun TracksPanel(
         layers.forEachIndexed { slot, layer ->
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             if (layer == null) {
-                val undo = removed[slot]?.let { old -> { actions.onRestore(slot, old) } }
+                val undo = removed[slot]?.takeIf { old -> layers.none { it?.item?.id == old.item.id } }?.let { old -> { actions.onRestore(slot, old) } }
                 EmptyTrackRow(trackNumber(slot), onClick = { actions.onPick(slot) }, onUndo = undo)
             } else {
                 LayerRow(slot, layer, coverUrl, actions, onRemove = {

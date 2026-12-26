@@ -40,3 +40,5 @@ class PatientLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
 fun isRecoverable(errorCode: Int) = errorCode in 2000..2999 &&
     errorCode != PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
 
+/** Vom Server abgelehnt (4xx), nachdem die [PatientLoadErrorPolicy] aufgegeben hat. */
+fun isRefused(errorCode: Int) = errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS

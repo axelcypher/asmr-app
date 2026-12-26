@@ -109,7 +109,7 @@ class PlaybackEngine(
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 // Vom Server dauerhaft abgelehnt, z.B. gelöscht; kann aber auch an einem Neustart liegen.
-                val refused = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                val refused = isRefused(error.errorCode)
                 if (refused || !isRecoverable(error.errorCode)) {
                     // Höchstens eine Runde, falls (bei Loop: Alle) gar nichts abspielbar ist.
                     if (player.hasNextMediaItem() && player.repeatMode != Player.REPEAT_MODE_ONE && ++skipped < player.mediaItemCount) {
@@ -122,6 +122,8 @@ class PlaybackEngine(
                 attempts++
                 scope.launch {
                     delay(if (refused) REFUSED_RETRY_MS else (attempts * 5_000L).coerceAtMost(30_000L))
+                    // Während eines Anrufs bekäme die Hauptspur keinen Audio-Fokus und alles bliebe danach still.
+                    while (focus.suppressed) delay(FOCUS_POLL_MS)
                     // Wer inzwischen pausiert oder die Spur ausgeschaltet hat, will nichts mehr laden;
                     // das nächste Play setzt dann neu an.
                     if (player.playerError != null && player.playWhenReady) player.prepare()
@@ -169,6 +171,14 @@ class PlaybackEngine(
         mainPlayer.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = syncState()
 
+            // Neu gestartet, liegt aber noch als Zusatzspur bereit: sonst liefe der Sound doppelt.
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
+                _layers.value.forEachIndexed { slot, layer ->
+                    if (layer?.enabled == true && layer.item.id.toString() == mediaItem?.mediaId) toggleLayer(slot)
+                }
+            }
+
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncLayers()
 
             // Vorübergehend kein Audio-Fokus (Anruf, Navigation): Zusatzspuren schweigen mit.
@@ -212,15 +222,18 @@ class PlaybackEngine(
      * greifen) und die Rückgabe ist null.
      */
     fun playAmbient(item: ItemDto): Int? {
-        if (_player.value.isPlaying && _player.value.current?.id == item.id) return null
-        if (_player.value.isPlaying) return slotFor(_layers.value, item.id).also { setLayer(it, item) }
+        if (runsAsMain(item)) return null
+        val finished = _player.value.current?.id == item.id
+        if (_player.value.isPlaying && !finished) return slotFor(_layers.value, item.id).also { setLayer(it, item) }
         play(listOf(item), 0)
         repeatBeforeAmbient = mainPlayer.repeatMode
         mainPlayer.repeatMode = Player.REPEAT_MODE_ONE
-        // Liegt der Sound noch als Zusatzspur bereit, liefe er sonst doppelt.
-        _layers.value.forEachIndexed { slot, layer -> if (layer?.item?.id == item.id && layer.enabled) toggleLayer(slot) }
         return null
     }
+
+    /** Ob [item] gerade die Hauptspur ist (auch pausiert); als Zusatzspur liefe er dann doppelt. */
+    fun runsAsMain(item: ItemDto) =
+        _player.value.run { current?.id == item.id && status != TrackStatus.Ended && status != TrackStatus.Error }
 
     /** Ersetzt einen Track in der Warteschlange (z.B. nach Favorit-Umschalten), ohne die Wiedergabe zu stören. */
     fun updateQueueItem(item: ItemDto) {
@@ -248,7 +261,10 @@ class PlaybackEngine(
     fun seekForward() = mainPlayer.seekForward()
     fun seekTo(positionMs: Long) = mainPlayer.seekTo(positionMs)
     fun next() = mainPlayer.seekToNextMediaItem()
-    fun previous() = mainPlayer.seekToPreviousMediaItem()
+
+    /** Ist der Titel zu Ende, fängt er wieder von vorne an, sonst geht es zum vorherigen. */
+    fun previous() =
+        if (mainPlayer.playbackState == Player.STATE_ENDED) mainPlayer.seekToDefaultPosition() else mainPlayer.seekToPreviousMediaItem()
 
     /** Aus → alle → einzeln → aus. */
     fun cycleRepeatMode() {
@@ -454,8 +470,9 @@ class PlaybackEngine(
         isPlaying = isPlaying,
         wantsToPlay = playWhenReady && mediaItemCount > 0 && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
         hasEnded = playbackState == Player.STATE_ENDED,
-        // Netzfehler lösen sich von selbst (recoverOnError) und gelten so lange als "lädt".
-        hasError = playerError?.let { !isRecoverable(it.errorCode) } == true,
+        // Netzfehler lösen sich von selbst (recoverOnError) und gelten so lange als "lädt". Lehnt der Server
+        // den Titel ab, ist er wohl gelöscht: als defekt zeigen, auch wenn es langsam weiter versucht wird.
+        hasError = playerError?.let { isRefused(it.errorCode) || !isRecoverable(it.errorCode) } == true,
     )
 
     private fun ItemDto.toMediaItem(serverUrl: String) = MediaItem.Builder()
@@ -474,6 +491,7 @@ class PlaybackEngine(
     private companion object {
         /** Ohne nächsten Titel zum Ausweichen: langsam weiter probieren. */
         const val REFUSED_RETRY_MS = 60_000L
+        const val FOCUS_POLL_MS = 1_000L
         const val SEEK_STEP_MS = 15_000L
         const val MIN_BUFFER_MS = 60_000
         const val MAX_BUFFER_MS = 30 * 60_000
