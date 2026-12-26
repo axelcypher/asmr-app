@@ -922,7 +922,7 @@ function sourcesBox(accounts, after) {
       const { name, hint } = SOURCES[a.provider];
       const status = !a.connected ? 'Nicht verbunden'
         : a.expired ? 'Abgelaufen, bitte in der App neu verbinden'
-          : !a.verified ? 'Gespeichert, aber noch nicht bestätigt. Ob die Sitzung gilt, zeigt der erste Import'
+          : !a.verified ? 'Gespeichert, aber noch nicht bestätigt. Ob die Sitzung gilt, zeigt der erste Import eines bezahlten Beitrags'
             : `Verbunden${a.account ? ` als ${a.account}` : ''} seit ${new Date(a.connectedAt).toLocaleDateString('de-DE')}`;
       return h('div', { class: 'row' },
         h('div', { class: 'grow' }, name, h('div', { class: 'small muted', style: a.expired ? { color: 'var(--danger)' } : {} }, status)),
