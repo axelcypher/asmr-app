@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.playback.PlaybackEngine
 import de.axelcypher.asmr.playback.PlayerState
+import de.axelcypher.asmr.playback.TrackStatus
 import de.axelcypher.asmr.ui.AppIcons
 import de.axelcypher.asmr.ui.library.Cover
 
@@ -60,7 +61,7 @@ fun NowPlayingBar(
             .navigationBarsPadding(),
     ) {
         player.current?.let { item ->
-            MiniPlayer(engine, player, item, coverUrl, onOpenPlayer, onTracks = { onTracksOpen(!tracksOpen) })
+            MiniPlayer(engine, player, item, coverUrl, onOpenPlayer, tracksOpen, onTracks = { onTracksOpen(!tracksOpen) })
             if (tracksOpen) TracksFlyout(engine, coverUrl, height, onPickLayer, onDismiss = { onTracksOpen(false) })
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         }
@@ -78,10 +79,13 @@ private fun MiniPlayer(
     item: ItemDto,
     coverUrl: (ItemDto) -> String?,
     onOpenPlayer: () -> Unit,
+    tracksOpen: Boolean,
     onTracks: () -> Unit,
 ) {
     val timer by engine.sleepTimer.collectAsStateWithLifecycle()
     val layers by engine.layers.collectAsStateWithLifecycle()
+    val extras = layers.filter { it?.status == TrackStatus.Playing }
+        .takeIf { it.isNotEmpty() }?.joinToString(" · ", prefix = "+ ") { it!!.item.title }
     Row(
         Modifier
             .fillMaxWidth()
@@ -92,7 +96,7 @@ private fun MiniPlayer(
         Cover(coverUrl(item), AppIcons.Headphones, Modifier.size(48.dp), RoundedCornerShape(8.dp))
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            (timer?.let { sleepLabel(it.endsAt, it.isFading).replace("Stopp in", "Noch") } ?: item.creator)?.let {
+            (timer?.let { sleepLabel(it.endsAt, it.isFading).replace("Stopp in", "Noch") } ?: extras ?: item.creator)?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
@@ -102,7 +106,7 @@ private fun MiniPlayer(
                 )
             }
         }
-        TracksIconButton(playingCount(player, layers), onTracks)
+        TracksIconButton(playingCount(player, layers), tracksOpen, onTracks)
         IconButton(onClick = engine::togglePlay) {
             Icon(
                 if (player.isPlaying) AppIcons.Pause else AppIcons.Play,

@@ -5,15 +5,15 @@ import androidx.lifecycle.viewModelScope
 import de.axelcypher.asmr.api.AccessOverviewDto
 import de.axelcypher.asmr.api.CategoryDto
 import de.axelcypher.asmr.api.CategoryRequest
-import de.axelcypher.asmr.api.HomeDto
-import de.axelcypher.asmr.api.PlaylistDto
-import de.axelcypher.asmr.api.TagDto
 import de.axelcypher.asmr.api.FolderAccessDto
 import de.axelcypher.asmr.api.FolderDto
+import de.axelcypher.asmr.api.HomeDto
 import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemSort
+import de.axelcypher.asmr.api.PlaylistDto
+import de.axelcypher.asmr.api.TagDto
 import de.axelcypher.asmr.api.UpdateItemRequest
 import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.data.settings.PlaybackSettings
@@ -27,7 +27,10 @@ import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -274,8 +277,9 @@ class LibraryViewModel(
     /** Sounds für eine Zusatzspur: ohne Suchtext alles Ambiente, sonst die Bibliothek; offline die Downloads. */
     suspend fun layerSounds(query: String): LayerSounds = try {
         val items = if (query.isEmpty()) {
-            val categories = client.home().ambientCategories.flatMap { client.itemsWhere("category" to it.id.toString()) }
-            (categories + client.itemsWhere("ambient" to "true")).distinctBy { it.id }.sortedBy { it.title.lowercase() }
+            val filters = client.home().ambientCategories.map { "category" to it.id.toString() } + ("ambient" to "true")
+            // Fällt eine einzelne Kategorie aus, bleiben die anderen Sounds wählbar.
+            coroutineScope { filters.map { async { itemsOrEmpty(it) } }.awaitAll() }.flatten().distinctBy { it.id }.sortedBy { it.title.lowercase() }
         } else {
             client.search(query, emptyList(), null, favoritesOnly = false, null, null, ItemSort.TITLE)
         }
@@ -284,6 +288,14 @@ class LibraryViewModel(
         throw e
     } catch (_: Exception) {
         LayerSounds(offlineStore.items.value.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }, offline = true)
+    }
+
+    private suspend fun itemsOrEmpty(filter: Pair<String, String>): List<ItemDto> = try {
+        client.itemsWhere(filter)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
     }
 
     fun loadTags() = action(null) { _state.update { it.copy(availableTags = client.tags()) } }

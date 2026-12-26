@@ -7,20 +7,26 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.data.settings.PlaybackSettings
 import de.axelcypher.asmr.data.settings.SessionStore
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,9 +34,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.minutes
 
 /** Ein laufender Sleep-Timer: um [endsAt] (Uhrzeit in ms) ist alles still. */
 data class SleepTimerState(val endsAt: Long, val fadeMillis: Long, val isFading: Boolean = false)
@@ -62,6 +65,7 @@ class PlaybackEngine(
     val settings: PlaybackSettings,
     /** Liest heruntergeladene Tracks lokal, alles andere vom Server (mit Session-Token). */
     val dataSourceFactory: DataSource.Factory,
+    private val renderersFactory: RenderersFactory = DefaultRenderersFactory(context),
 ) {
     private val scope: CoroutineScope = MainScope()
 
@@ -77,7 +81,7 @@ class PlaybackEngine(
      * Großer Puffer (Audio ist klein) überbrückt WLAN-Löcher; die Retry-Policy gibt bei Netzwerkfehlern
      * nicht auf, und [recoverOnError] startet nach einem Fehler trotzdem an derselben Stelle neu.
      */
-    private fun buildPlayer(context: Context, handleAudioFocus: Boolean, bufferBytes: Int): ExoPlayer = ExoPlayer.Builder(context)
+    private fun buildPlayer(context: Context, handleAudioFocus: Boolean, bufferBytes: Int): ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(dataSourceFactory).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy()),
         )
@@ -95,28 +99,50 @@ class PlaybackEngine(
         .build()
         .also(::recoverOnError)
 
-    /** Nach Netzwerkfehlern mit wachsender Pause (bis 30 s) an derselben Stelle neu ansetzen. */
+    /**
+     * Nach Netzwerkfehlern mit wachsender Pause (bis 30 s) an derselben Stelle neu ansetzen; ein
+     * kaputter oder gelöschter Titel hält die Warteschlange nicht auf.
+     */
     private fun recoverOnError(player: ExoPlayer) {
         var attempts = 0
+        var skipped = 0
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                if (!isRecoverable(error.errorCode)) return
+                if (!isRecoverable(error.errorCode)) {
+                    // Höchstens eine Runde, falls (bei Loop: Alle) gar nichts abspielbar ist.
+                    if (player.hasNextMediaItem() && player.repeatMode != Player.REPEAT_MODE_ONE && ++skipped < player.mediaItemCount) {
+                        player.seekToNextMediaItem()
+                        player.prepare()
+                    }
+                    return
+                }
                 attempts++
                 scope.launch {
                     delay((attempts * 5_000L).coerceAtMost(30_000L))
-                    // Ohne play(): wer inzwischen pausiert hat, will nichts mehr hören.
-                    if (player.playerError != null) player.prepare()
+                    // Wer inzwischen pausiert oder die Spur ausgeschaltet hat, will nichts mehr laden;
+                    // das nächste Play setzt dann neu an.
+                    if (player.playerError != null && player.playWhenReady) player.prepare()
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) attempts = 0
+                if (isPlaying) {
+                    attempts = 0
+                    skipped = 0
+                }
             }
         })
     }
 
     /** Für die MediaSession: gilt als laufend, solange noch eine Zusatzspur spielt. */
     val sessionPlayer = MixSessionPlayer(mainPlayer) { layersActive() }
+
+    private val focus = LayerFocus(
+        context,
+        // Übernimmt gerade die eigene Hauptspur wieder, ist das kein Verlust.
+        onLost = { if (mainPlayer.playbackState == Player.STATE_IDLE) mainPlayer.pause() },
+        onSuppressedChanged = ::syncLayers,
+    )
 
     /** [playAmbient] hat den Loop eingeschaltet; der nächste normale Titel schaltet ihn wieder aus. */
     private var loopedAmbient = false
@@ -173,7 +199,7 @@ class PlaybackEngine(
             mainPlayer.prepare()
             mainPlayer.play()
             _player.update { it.copy(queue = queue) }
-            syncState()
+            syncLayers()
         }
     }
 
@@ -183,6 +209,7 @@ class PlaybackEngine(
      * greifen) und die Rückgabe ist null.
      */
     fun playAmbient(item: ItemDto): Int? {
+        if (_player.value.isPlaying && _player.value.current?.id == item.id) return null
         if (_player.value.isPlaying) return slotFor(_layers.value, item.id).also { setLayer(it, item) }
         play(listOf(item), 0)
         mainPlayer.repeatMode = Player.REPEAT_MODE_ONE
@@ -205,7 +232,8 @@ class PlaybackEngine(
             mainPlayer.pause()
         } else if (mainPlayer.mediaItemCount > 0) {
             if (mainPlayer.playbackState == Player.STATE_ENDED) mainPlayer.seekToDefaultPosition()
-            if (mainPlayer.playerError != null) mainPlayer.prepare()
+            // Nach Fehler oder Stopp (Kopfhörer, weggewischte Benachrichtigung) neu laden.
+            if (mainPlayer.playbackState == Player.STATE_IDLE) mainPlayer.prepare()
             mainPlayer.play()
         }
     }
@@ -307,7 +335,7 @@ class PlaybackEngine(
 
     /** Zusatzspuren laufen, solange die Hauptspur abspielen will (auch nach deren Ende). */
     private fun syncLayers() {
-        val mainWants = wantsToPlay &&
+        val mainWants = wantsToPlay && !focus.suppressed &&
             mainPlayer.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
         layerPlayers.forEachIndexed { slot, player ->
             val layer = _layers.value[slot]
@@ -381,6 +409,13 @@ class PlaybackEngine(
         layerPlayers.forEachIndexed { slot, player -> player.volume = (_layers.value[slot]?.volume ?: 0f) * fadeFactor }
     }
 
+    /** Nur für Tests; in der App lebt die Engine so lange wie der Prozess. */
+    internal fun release() {
+        scope.cancel()
+        focus.hold(false)
+        (layerPlayers + mainPlayer).forEach { it.release() }
+    }
+
     // --- Intern ---------------------------------------------------------------------------------
 
     private fun syncState() {
@@ -399,6 +434,7 @@ class PlaybackEngine(
                 shuffle = mainPlayer.shuffleModeEnabled,
             )
         }
+        focus.hold(wantsToPlay && mainPlayer.playbackState == Player.STATE_IDLE && _layers.value.any { it?.enabled == true })
         sessionPlayer.refresh()
     }
 

@@ -416,19 +416,19 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBar(color: Colo
 
 /** Kompakter Knopf in der Leiste: Symbol und Zahl der laufenden Spuren. */
 @Composable
-fun TracksIconButton(count: Int, onClick: () -> Unit) {
+fun TracksIconButton(count: Int, open: Boolean, onClick: () -> Unit) {
     val color = if (count > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier
             .clip(CircleShape)
             .clickable(onClickLabel = "Spuren anzeigen", role = Role.Button, onClick = onClick)
-            .semantics { stateDescription = playingLabel(count) }
+            .semantics { stateDescription = "${playingLabel(count)}, ${if (open) "geöffnet" else "geschlossen"}" }
             .heightIn(min = 48.dp)
             .padding(start = 10.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(AppIcons.Layers, "Spuren", tint = color)
         Text("$count", style = MaterialTheme.typography.titleSmall, color = color, modifier = Modifier.padding(start = 6.dp))
-        Icon(AppIcons.ArrowUp, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(if (open) AppIcons.ArrowDown else AppIcons.ArrowUp, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

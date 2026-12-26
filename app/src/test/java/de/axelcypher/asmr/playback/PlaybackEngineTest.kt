@@ -1,12 +1,15 @@
 package de.axelcypher.asmr.playback
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.test.utils.FakeRenderer
 import androidx.test.core.app.ApplicationProvider
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.data.settings.PlaybackSettings
@@ -17,7 +20,12 @@ import de.axelcypher.asmr.playback.TrackStatus.Error
 import de.axelcypher.asmr.playback.TrackStatus.Off
 import de.axelcypher.asmr.playback.TrackStatus.Paused
 import de.axelcypher.asmr.playback.TrackStatus.Playing
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -31,12 +39,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.time.Duration
-import kotlin.time.Duration.Companion.seconds
+import org.robolectric.util.ReflectionHelpers
 
-/** Echte Player mit einem stillen WAV aus dem Speicher; die Uhr läuft über Robolectric. */
+/** Echte Player mit einem stillen WAV aus dem Speicher, ohne Tonausgabe; die Uhr läuft über Robolectric. */
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
@@ -52,10 +57,16 @@ class PlaybackEngineTest {
         val session = SessionStore(PreferenceDataStoreFactory.create { folder.root.resolve("session.preferences_pb") })
         runBlocking { session.save(Session("http://asmr.test", "test", "token")) }
         val settings = PlaybackSettings(PreferenceDataStoreFactory.create { folder.root.resolve("settings.preferences_pb") })
-        engine = PlaybackEngine(ApplicationProvider.getApplicationContext<Context>(), session, settings) {
-            ByteArrayDataSource { uri -> if (uri.path!!.contains("/$BROKEN/")) ByteArray(64) else SILENCE }
-        }
+        engine = PlaybackEngine(
+            ApplicationProvider.getApplicationContext<Context>(), session, settings,
+            dataSourceFactory = { ByteArrayDataSource { uri -> if (uri.path!!.contains("/$BROKEN/")) ByteArray(64) else SILENCE } },
+            // Ohne Tonausgabe: die Position folgt dann genau der Testuhr.
+            renderersFactory = { _, _, _, _, _ -> arrayOf(FakeRenderer(C.TRACK_TYPE_AUDIO)) },
+        )
     }
+
+    @After
+    fun stop() = engine.release()
 
     @Test
     fun `drei spuren folgen play und pause`() {
@@ -147,6 +158,48 @@ class PlaybackEngineTest {
         assertEquals(DEFAULT_LAYER_VOLUME, engine.layerVolume(0))
     }
 
+    @Test
+    fun `stopp haelt alles an und play startet wieder`() {
+        startThree()
+        engine.sessionPlayer.stop()
+        until("alles still") { status() == listOf(Paused, Paused, Paused) }
+        assertFalse(engine.player.value.isPlaying)
+        engine.togglePlay()
+        until("alle laufen") { status() == listOf(Playing, Playing, Playing) }
+    }
+
+    @Test
+    fun `anruf laesst zusatzspuren auch bei defekter hauptspur schweigen`() {
+        startThree()
+        engine.play(listOf(item(BROKEN)), 0)
+        until("Hauptspur defekt") { status() == listOf(Error, Playing, Playing) }
+        val audio = shadowOf(ApplicationProvider.getApplicationContext<Context>().getSystemService(AudioManager::class.java))
+        val listener = ReflectionHelpers.callInstanceMethod<AudioManager.OnAudioFocusChangeListener>(
+            audio.lastAudioFocusRequest.audioFocusRequest, "getOnAudioFocusChangeListener",
+        )
+        listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        until("still") { status().drop(1) == listOf(Paused, Paused) }
+        listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+        until("wieder da") { status().drop(1) == listOf(Playing, Playing) }
+        listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        until("dauerhaft still") { status().drop(1) == listOf(Paused, Paused) }
+    }
+
+    @Test
+    fun `defekter titel wird uebersprungen`() {
+        engine.play(listOf(item(BROKEN), item(2)), 0)
+        until("nächster Titel läuft") { engine.player.value.current?.id == 2L && status()[0] == Playing }
+    }
+
+    @Test
+    fun `spur wartet nicht, wenn play schon vor dem ersten titel kam`() {
+        engine.setLayer(0, item(2))
+        engine.sessionPlayer.play()
+        idle()
+        engine.play(listOf(item(1)), 0)
+        until("beide laufen") { status() == listOf(Playing, Playing, null) }
+    }
+
     private fun idle() = repeat(20) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
         Thread.sleep(5)
@@ -176,7 +229,7 @@ class PlaybackEngineTest {
 
     private companion object {
         /** Lang genug, dass die schnell laufende Testuhr nicht mitten im Test ans Ende kommt. */
-        const val SECONDS = 1_200
+        const val SECONDS = 300
         const val BROKEN = 99L
         val SILENCE = silence()
 

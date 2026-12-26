@@ -204,7 +204,7 @@ fun LibraryScreen(
             tracksOpen = tracksOpen,
             onTracksOpen = { tracksOpen = it },
         )
-        LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onLayerPicked = { tracksOpen = true }, onClose = { dialog = null; sharedUrl.value = null })
+        LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onBackToTracks = { tracksOpen = true }, onClose = { dialog = null; sharedUrl.value = null })
         return
     }
 
@@ -389,7 +389,7 @@ fun LibraryScreen(
         )
     }
 
-    LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onLayerPicked = { tracksOpen = true }, onClose = {
+    LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onBackToTracks = { tracksOpen = true }, onClose = {
         dialog = null
         sharedUrl.value = null
     })
@@ -442,7 +442,7 @@ private fun LibraryDialogs(
     shared: String?,
     engine: PlaybackEngine,
     coverUrl: (ItemDto) -> String?,
-    onLayerPicked: () -> Unit,
+    onBackToTracks: () -> Unit,
     onClose: () -> Unit,
 ) {
     when (dialog) {
@@ -534,14 +534,18 @@ private fun LibraryDialogs(
             load = viewModel::layerSounds,
             trackOf = { item ->
                 engine.layers.value.indexOfFirst { it?.item?.id == item.id }.takeIf { it >= 0 }?.let(::trackNumber)
+                    ?: 1.takeIf { engine.player.value.current?.id == item.id }
             },
             coverUrl = coverUrl,
             onPick = {
                 engine.setLayer(dialog.slot, it)
                 onClose()
-                onLayerPicked()
+                onBackToTracks()
             },
-            onDismiss = onClose,
+            onDismiss = {
+                onClose()
+                onBackToTracks()
+            },
         )
         is LibraryDialog.RenamePlaylist -> TextInputDialog("Playlist umbenennen", "Name", dialog.playlist.name, "Speichern", onConfirm = {
             viewModel.updatePlaylist(dialog.playlist.id, name = it)
