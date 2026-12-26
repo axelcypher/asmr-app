@@ -133,6 +133,9 @@ class PlaybackEngine(
 
     private var timerJob: Job? = null
 
+    /** 1 = normal, sinkt beim Ausblenden des Sleep-Timers auf 0. */
+    private var fadeFactor = 1f
+
     init {
         mainPlayer.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = syncState()
@@ -200,7 +203,7 @@ class PlaybackEngine(
     fun togglePlay() {
         if (_player.value.isPlaying) {
             mainPlayer.pause()
-        } else {
+        } else if (mainPlayer.mediaItemCount > 0) {
             if (mainPlayer.playbackState == Player.STATE_ENDED) mainPlayer.seekToDefaultPosition()
             if (mainPlayer.playerError != null) mainPlayer.prepare()
             mainPlayer.play()
@@ -215,6 +218,7 @@ class PlaybackEngine(
 
     /** Aus → alle → einzeln → aus. */
     fun cycleRepeatMode() {
+        loopedAmbient = false
         mainPlayer.repeatMode = when (mainPlayer.repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
@@ -229,7 +233,7 @@ class PlaybackEngine(
     /** Hörbar sofort; gespeichert wird mit [saveMainVolume], wenn der Regler losgelassen ist. */
     fun setMainVolume(volume: Float) {
         _player.update { it.copy(volume = volume) }
-        if (_sleepTimer.value?.isFading != true) mainPlayer.volume = volume
+        applyVolumes()
     }
 
     fun saveMainVolume() {
@@ -271,7 +275,7 @@ class PlaybackEngine(
     /** Nur hörbar machen; gespeichert wird mit [saveLayerVolume], wenn der Regler losgelassen ist. */
     fun setLayerVolume(slot: Int, volume: Float) {
         updateLayer(slot) { it?.copy(volume = volume) }
-        if (_sleepTimer.value?.isFading != true) layerPlayers[slot].volume = volume
+        applyVolumes()
     }
 
     fun saveLayerVolume(slot: Int) {
@@ -287,6 +291,9 @@ class PlaybackEngine(
         scope.launch { settings.clearLayer(slot) }
     }
 
+    /** Tatsächliche Lautstärke samt Ausblenden, für Tests. */
+    internal fun layerVolume(slot: Int) = layerPlayers[slot].volume
+
     private fun updateLayer(slot: Int, change: (LayerState?) -> LayerState?) =
         _layers.update { layers -> layers.mapIndexed { index, layer -> if (index == slot) change(layer) else layer } }
 
@@ -300,7 +307,7 @@ class PlaybackEngine(
 
     /** Zusatzspuren laufen, solange die Hauptspur abspielen will (auch nach deren Ende). */
     private fun syncLayers() {
-        val mainWants = mainPlayer.playWhenReady &&
+        val mainWants = wantsToPlay &&
             mainPlayer.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
         layerPlayers.forEachIndexed { slot, player ->
             val layer = _layers.value[slot]
@@ -309,8 +316,8 @@ class PlaybackEngine(
             if (!enabled && player.playbackState != Player.STATE_IDLE) player.stop()
             if (enabled && player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
             player.playWhenReady = enabled && mainWants
-            if (_sleepTimer.value?.isFading != true) player.volume = layer?.volume ?: 0f
         }
+        applyVolumes()
         syncState()
     }
 
@@ -349,14 +356,11 @@ class PlaybackEngine(
         timerJob = scope.launch {
             delay(endsAt - fadeMillis - System.currentTimeMillis())
             _sleepTimer.update { it?.copy(isFading = true) }
-            val mainStart = mainPlayer.volume
-            val layerStarts = layerPlayers.map { it.volume }
             while (isActive) {
                 val left = endsAt - System.currentTimeMillis()
                 if (left <= 0) break
-                val factor = left.toFloat() / fadeMillis.coerceAtLeast(1)
-                mainPlayer.volume = mainStart * factor
-                layerPlayers.forEachIndexed { slot, player -> player.volume = layerStarts[slot] * factor }
+                fadeFactor = (left.toFloat() / fadeMillis.coerceAtLeast(1)).coerceIn(0f, 1f)
+                applyVolumes()
                 delay(FADE_STEP_MS)
             }
             mainPlayer.pause()
@@ -367,8 +371,14 @@ class PlaybackEngine(
     }
 
     private fun restoreVolumes() {
-        mainPlayer.volume = _player.value.volume
-        layerPlayers.forEachIndexed { slot, player -> player.volume = _layers.value[slot]?.volume ?: 0f }
+        fadeFactor = 1f
+        applyVolumes()
+    }
+
+    /** Eingestellte Lautstärken mal Ausblenden; so gilt beides auch für Spuren, die währenddessen dazukommen. */
+    private fun applyVolumes() {
+        mainPlayer.volume = _player.value.volume * fadeFactor
+        layerPlayers.forEachIndexed { slot, player -> player.volume = (_layers.value[slot]?.volume ?: 0f) * fadeFactor }
     }
 
     // --- Intern ---------------------------------------------------------------------------------
@@ -397,7 +407,7 @@ class PlaybackEngine(
 
     private fun Player.facts() = PlayerFacts(
         isPlaying = isPlaying,
-        wantsToPlay = playWhenReady && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+        wantsToPlay = playWhenReady && mediaItemCount > 0 && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
         hasEnded = playbackState == Player.STATE_ENDED,
         // Netzfehler lösen sich von selbst (recoverOnError) und gelten so lange als "lädt".
         hasError = playerError?.let { !isRecoverable(it.errorCode) } == true,
@@ -421,7 +431,7 @@ class PlaybackEngine(
         const val MIN_BUFFER_MS = 60_000
         const val MAX_BUFFER_MS = 30 * 60_000
         const val TARGET_BUFFER_BYTES = 64 * 1024 * 1024
-        // Kurze Loops: weniger Speicher, damit drei Player zusammen nicht zu groß werden.
+        // Weniger als die Hauptspur (einige Minuten), damit drei Player zusammen nicht zu groß werden.
         const val LAYER_BUFFER_BYTES = 16 * 1024 * 1024
         const val FADE_STEP_MS = 250L
 

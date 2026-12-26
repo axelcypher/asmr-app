@@ -92,7 +92,7 @@ private fun MiniPlayer(
         Cover(coverUrl(item), AppIcons.Headphones, Modifier.size(48.dp), RoundedCornerShape(8.dp))
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            (timer?.let { sleepLabel(it.endsAt, it.isFading) } ?: item.creator)?.let {
+            (timer?.let { sleepLabel(it.endsAt, it.isFading).replace("Stopp in", "Noch") } ?: item.creator)?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,

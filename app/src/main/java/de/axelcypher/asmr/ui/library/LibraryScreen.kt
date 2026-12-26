@@ -77,7 +77,7 @@ import de.axelcypher.asmr.ui.player.LayerPickerSheet
 import de.axelcypher.asmr.ui.player.NowPlayingBar
 import de.axelcypher.asmr.ui.player.PlayerScreen
 import de.axelcypher.asmr.ui.player.Tab
-import de.axelcypher.asmr.ui.player.scrimAbove
+import de.axelcypher.asmr.ui.player.scrim
 import de.axelcypher.asmr.ui.profile.ProfileScreen
 import de.axelcypher.asmr.ui.profile.ProfileViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -221,7 +221,7 @@ fun LibraryScreen(
     var barHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
     Scaffold(
-        modifier = Modifier.scrimAbove(barHeight, tracksOpen),
+        modifier = Modifier.scrim(tracksOpen),
         topBar = {
             if (tab == Tab.Library && !showDownloads) {
                 TopAppBar(

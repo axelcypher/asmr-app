@@ -56,6 +56,7 @@ fun LayerPickerSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         LayerPicker(slot, load, trackOf, coverUrl, onPick, Modifier.fillMaxHeight(0.85f).navigationBarsPadding().imePadding())
@@ -100,7 +101,7 @@ fun LayerPicker(
         val shown = sounds?.items
         if (sounds?.offline == true) {
             Text(
-                "Server nicht erreichbar, nur Heruntergeladenes",
+                "Bibliothek nicht erreichbar, nur Heruntergeladenes",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),

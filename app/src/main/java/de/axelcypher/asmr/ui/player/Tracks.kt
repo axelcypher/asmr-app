@@ -11,9 +11,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,6 +85,8 @@ fun playingLabel(count: Int) = when (count) {
 
 /** Was das Flyout auslösen kann. */
 class TrackActions(
+    val onPlayPause: () -> Unit,
+    val onClose: () -> Unit,
     val onMainVolume: (Float) -> Unit,
     val onMainVolumeDone: () -> Unit,
     val onToggle: (Int) -> Unit,
@@ -105,12 +109,13 @@ fun TracksFlyout(
     barHeight: Dp,
     onPick: (Int) -> Unit,
     onDismiss: () -> Unit,
-    showTitle: Boolean = true,
 ) {
     val player by engine.player.collectAsStateWithLifecycle()
     val layers by engine.layers.collectAsStateWithLifecycle()
     val actions = remember(engine, onPick, onDismiss) {
         TrackActions(
+            onPlayPause = engine::togglePlay,
+            onClose = onDismiss,
             onMainVolume = engine::setMainVolume,
             onMainVolumeDone = engine::saveMainVolume,
             onToggle = engine::toggleLayer,
@@ -135,7 +140,7 @@ fun TracksFlyout(
             color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                TracksPanel(player, layers, coverUrl, actions, showTitle, Modifier.weight(1f, fill = false).widthIn(max = 600.dp))
+                TracksPanel(player, layers, coverUrl, actions, Modifier.weight(1f, fill = false).widthIn(max = 840.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             }
         }
@@ -152,10 +157,10 @@ private object AboveAnchor : PopupPositionProvider {
     ) = IntOffset(x = anchorBounds.left, y = (anchorBounds.top - popupContentSize.height).coerceAtLeast(0))
 }
 
-/** Dunkelt alles über der unteren Leiste ab, solange das Flyout offen ist. */
-fun Modifier.scrimAbove(barHeight: Dp, visible: Boolean) = drawWithContent {
+/** Dunkelt ab, solange das Flyout offen ist: ein Tipp daneben schließt es nur. */
+fun Modifier.scrim(visible: Boolean) = drawWithContent {
     drawContent()
-    if (visible) drawRect(Color.Black.copy(alpha = 0.5f), size = Size(size.width, size.height - barHeight.toPx()))
+    if (visible) drawRect(Color.Black.copy(alpha = 0.5f))
 }
 
 @Composable
@@ -164,23 +169,36 @@ fun TracksPanel(
     layers: List<LayerState?>,
     coverUrl: (ItemDto) -> String?,
     actions: TrackActions,
-    showTitle: Boolean,
     modifier: Modifier = Modifier,
 ) {
     // Eben entfernte Spuren, solange das Flyout offen ist: für "Rückgängig".
     val removed = remember { mutableStateMapOf<Int, LayerState>() }
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp)) {
-        if (showTitle) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 playingLabel(playingCount(player, layers)),
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(vertical = 4.dp),
+                modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = actions.onPlayPause) {
+                Icon(
+                    if (player.isPlaying) AppIcons.Pause else AppIcons.Play,
+                    if (player.isPlaying) "Alle Spuren pausieren" else "Alle Spuren abspielen",
+                )
+            }
+            IconButton(onClick = actions.onClose, modifier = Modifier.offset(x = 12.dp)) {
+                Icon(AppIcons.ArrowDown, "Schließen", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        Column(Modifier.padding(top = 8.dp, bottom = 4.dp)) {
-            TrackRow(1, player.current, player.status, coverUrl)
-            VolumeRow(1, player.volume, active = true, onChange = actions.onMainVolume, onDone = actions.onMainVolumeDone)
-        }
+        TrackLayout(
+            title = { TrackRow(1, player.current, player.status, coverUrl) },
+            volume = {
+                VolumeRow(
+                    1, player.volume, active = player.status != TrackStatus.Ended,
+                    onChange = actions.onMainVolume, onDone = actions.onMainVolumeDone,
+                )
+            },
+        )
         layers.forEachIndexed { slot, layer ->
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             if (layer == null) {
@@ -205,28 +223,54 @@ private fun LayerRow(
     onRemove: () -> Unit,
 ) {
     val number = trackNumber(slot)
-    Column(Modifier.padding(top = 8.dp, bottom = 4.dp)) {
+    TrackLayout(title = {
         TrackRow(number, layer.item, layer.status, coverUrl, onClick = { actions.onPick(slot) }) {
             Switch(
                 checked = layer.enabled,
                 onCheckedChange = { actions.onToggle(slot) },
+                // Gedämpft: im Dunkeln soll nicht der Schalter am hellsten leuchten.
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
+                    checkedThumbColor = MaterialTheme.colorScheme.primary,
+                ),
                 modifier = Modifier.semantics { contentDescription = "Spur $number an oder aus" },
             )
         }
+    }, volume = {
         VolumeRow(
             number, layer.volume, active = layer.enabled,
             onChange = { actions.onVolume(slot, it) },
             onDone = { actions.onVolumeDone(slot) },
         ) {
-            IconButton(onClick = { actions.onPick(slot) }) {
-                Icon(AppIcons.Swap, "Sound für Spur $number wechseln", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = onRemove) {
+            IconButton(onClick = onRemove, modifier = Modifier.offset(x = 12.dp)) {
                 Icon(AppIcons.Close, "Spur $number entfernen", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    })
+}
+
+/** Titelzeile über dem Regler; auf breiten, niedrigen Bildschirmen (Querformat) nebeneinander. */
+@Composable
+private fun TrackLayout(title: @Composable () -> Unit, volume: @Composable () -> Unit) {
+    if (isLandscape()) {
+        Row(
+            Modifier.padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            Box(Modifier.weight(1f)) { title() }
+            Box(Modifier.weight(1f)) { volume() }
+        }
+    } else {
+        Column(Modifier.padding(top = 8.dp, bottom = 4.dp)) {
+            title()
+            volume()
+        }
     }
 }
+
+@Composable
+fun isLandscape() = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
 
 @Composable
 private fun VolumeRow(
@@ -235,7 +279,8 @@ private fun VolumeRow(
     active: Boolean,
     onChange: (Float) -> Unit,
     onDone: () -> Unit,
-    trailing: @Composable () -> Unit = {},
+    /** Ohne Knopf bleibt der Platz frei, damit alle Regler gleich lang sind. */
+    trailing: @Composable () -> Unit = { Spacer(Modifier.width(48.dp)) },
 ) {
     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         SlimSlider(
@@ -292,6 +337,9 @@ private fun TrackRow(
                         },
                         maxLines = 1,
                     )
+                    if (onClick != null) {
+                        Icon(AppIcons.Swap, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -375,11 +423,12 @@ fun TracksIconButton(count: Int, onClick: () -> Unit) {
             .clip(CircleShape)
             .clickable(onClickLabel = "Spuren anzeigen", role = Role.Button, onClick = onClick)
             .semantics { stateDescription = playingLabel(count) }
-            .height(48.dp)
-            .padding(horizontal = 14.dp),
+            .heightIn(min = 48.dp)
+            .padding(start = 10.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(AppIcons.Layers, "Spuren", tint = color)
         Text("$count", style = MaterialTheme.typography.titleSmall, color = color, modifier = Modifier.padding(start = 6.dp))
+        Icon(AppIcons.ArrowUp, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -13,6 +13,7 @@ import de.axelcypher.asmr.data.settings.PlaybackSettings
 import de.axelcypher.asmr.data.settings.Session
 import de.axelcypher.asmr.data.settings.SessionStore
 import de.axelcypher.asmr.playback.TrackStatus.Ended
+import de.axelcypher.asmr.playback.TrackStatus.Error
 import de.axelcypher.asmr.playback.TrackStatus.Off
 import de.axelcypher.asmr.playback.TrackStatus.Paused
 import de.axelcypher.asmr.playback.TrackStatus.Playing
@@ -51,7 +52,9 @@ class PlaybackEngineTest {
         val session = SessionStore(PreferenceDataStoreFactory.create { folder.root.resolve("session.preferences_pb") })
         runBlocking { session.save(Session("http://asmr.test", "test", "token")) }
         val settings = PlaybackSettings(PreferenceDataStoreFactory.create { folder.root.resolve("settings.preferences_pb") })
-        engine = PlaybackEngine(ApplicationProvider.getApplicationContext<Context>(), session, settings) { ByteArrayDataSource(SILENCE) }
+        engine = PlaybackEngine(ApplicationProvider.getApplicationContext<Context>(), session, settings) {
+            ByteArrayDataSource { uri -> if (uri.path!!.contains("/$BROKEN/")) ByteArray(64) else SILENCE }
+        }
     }
 
     @Test
@@ -111,6 +114,44 @@ class PlaybackEngineTest {
         assertEquals(Player.REPEAT_MODE_OFF, engine.mainPlayer.repeatMode)
     }
 
+    @Test
+    fun `play ohne titel laesst nichts haengen`() {
+        engine.togglePlay()
+        engine.sessionPlayer.play()
+        idle()
+        assertFalse(engine.player.value.isPlaying)
+        assertNull(engine.playAmbient(item(5)))
+        until("Ambiente ist Hauptspur") { status() == listOf(Playing, null, null) }
+    }
+
+    @Test
+    fun `defekte hauptspur laesst zusatzspuren und session weiterlaufen`() {
+        startThree()
+        engine.play(listOf(item(BROKEN)), 0)
+        until("Hauptspur defekt") { status() == listOf(Error, Playing, Playing) }
+        until("Session läuft") { engine.sessionPlayer.isPlaying }
+        engine.togglePlay()
+        until("alles still") { status().drop(1) == listOf(Paused, Paused) && !engine.player.value.isPlaying }
+    }
+
+    @Test
+    fun `spur beim ausblenden dazugelegt ist hoerbar und danach wieder normal laut`() {
+        engine.play(listOf(item(1)), 0)
+        until("läuft") { status()[0] == Playing }
+        engine.startSleepTimer(20.seconds)
+        until("blendet aus") { engine.sleepTimer.value?.isFading == true }
+        engine.setLayer(0, item(2))
+        until("Spur 2 läuft") { status()[1] == Playing }
+        assertTrue(engine.layerVolume(0) > 0f)
+        engine.extendSleepTimer()
+        assertEquals(DEFAULT_LAYER_VOLUME, engine.layerVolume(0))
+    }
+
+    private fun idle() = repeat(20) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        Thread.sleep(5)
+    }
+
     private fun startThree() {
         engine.play(listOf(item(1)), 0)
         engine.setLayer(0, item(2))
@@ -136,6 +177,7 @@ class PlaybackEngineTest {
     private companion object {
         /** Lang genug, dass die schnell laufende Testuhr nicht mitten im Test ans Ende kommt. */
         const val SECONDS = 1_200
+        const val BROKEN = 99L
         val SILENCE = silence()
 
         fun silence(): ByteArray {

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -43,7 +44,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +59,7 @@ import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.playback.PlaybackEngine
 import de.axelcypher.asmr.playback.PlayerState
 import de.axelcypher.asmr.playback.SleepTimerState
+import de.axelcypher.asmr.playback.TrackStatus
 import de.axelcypher.asmr.ui.AppIcons
 import de.axelcypher.asmr.ui.formatDuration
 import de.axelcypher.asmr.ui.library.Cover
@@ -96,8 +97,8 @@ fun PlayerScreen(
     val item = player.current
     var barHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
-    Column(Modifier.fillMaxSize().scrimAbove(barHeight, tracksOpen && item != null).statusBarsPadding()) {
-        val landscape = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+    Column(Modifier.fillMaxSize().scrim(tracksOpen && item != null).statusBarsPadding()) {
+        val landscape = isLandscape()
         val closeButton: @Composable (Modifier) -> Unit = { modifier ->
             IconButton(onClick = onClose, modifier = modifier) { Icon(AppIcons.ArrowDown, contentDescription = "Zur Bibliothek") }
         }
@@ -206,7 +207,7 @@ private fun TitleRow(item: ItemDto, onCreator: (String) -> Unit, onFavorite: (It
                 )
             }
         }
-        IconButton(onClick = { onFavorite(item) }) {
+        IconButton(onClick = { onFavorite(item) }, modifier = Modifier.offset(x = 12.dp)) {
             Icon(
                 if (item.isFavorite) AppIcons.Heart else AppIcons.HeartOutline,
                 contentDescription = if (item.isFavorite) "Aus Favoriten entfernen" else "Zu Favoriten",
@@ -343,9 +344,11 @@ private fun TracksBar(
             Icon(AppIcons.Layers, contentDescription = null, tint = color)
             Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
                 Text(playingLabel(count), style = MaterialTheme.typography.bodyLarge, color = color)
-                val extra = layers.filterNotNull().filter { it.enabled }.joinToString(" · ", prefix = "+ ") { it.item.title }
+                val extra = layers.filterNotNull().filter { it.status == TrackStatus.Playing }.joinToString(" · ") { it.item.title }
+                // "+" nur, wenn die Hauptspur (oben zu sehen) auch wirklich läuft.
+                val prefix = if (player.status == TrackStatus.Playing) "+ " else ""
                 Text(
-                    if (extra == "+ ") "Weitere Spur dazulegen" else extra,
+                    if (extra.isEmpty()) "Spuren anzeigen und dazulegen" else prefix + extra,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -354,7 +357,7 @@ private fun TracksBar(
             }
             Icon(if (open) AppIcons.ArrowDown else AppIcons.ArrowUp, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (open) TracksFlyout(engine, coverUrl, height, onPick, onDismiss = { onOpen(false) }, showTitle = false)
+        if (open) TracksFlyout(engine, coverUrl, height, onPick, onDismiss = { onOpen(false) })
     }
 }
 
