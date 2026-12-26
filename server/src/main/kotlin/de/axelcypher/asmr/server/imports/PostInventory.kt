@@ -31,7 +31,16 @@ class PostInventory private constructor(
     class OldAttachment(val name: String, val url: String)
 
     /** [directUrl] fehlt bei Streams. */
-    class Media(val id: String, val accessible: Boolean, val directUrl: String?, val fileIds: Set<String>)
+    class Media(
+        val id: String,
+        val accessible: Boolean,
+        val directUrl: String?,
+        /** Das Medium samt aller Qualitätsstufen und Vorschaubilder. */
+        val files: List<JsonElement>,
+        val previews: List<JsonElement>,
+    ) {
+        val fileIds: Set<String> = files.mapNotNull { it["id"].text() }.toSet()
+    }
 
     /** gallery-dl nennt die gewählte Qualitätsstufe; die Kennung des Mediums bleibt auch bei einer anderen gleich. */
     val mediaIdByFile: Map<String, String> = media.flatMap { m -> m.fileIds.map { it to m.id } }.toMap()
@@ -45,21 +54,23 @@ class PostInventory private constructor(
             val pages = dir.listDirectoryEntries("*.txt").mapNotNull { file ->
                 runCatching { ApiJson.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull()
             }
-            return if (provider == SourceProvider.FANSLY) fansly(pages.mapNotNull { it["response"] }) else patreon(pages)
+            return if (provider == SourceProvider.FANSLY) pages.mapNotNull { it["response"] }.let { answers -> fansly(answers.flatMap { it["posts"].items() }, answers) } else patreon(pages)
         }
 
-        private fun fansly(responses: List<JsonElement>): PostInventory {
+        /** Bestand von [posts]; [responses] sind die Antworten mit den Medien dazu. */
+        fun fansly(posts: List<JsonElement>, responses: List<JsonElement>): PostInventory {
             val known = responses.flatMap { (it as? JsonArray ?: it["accountMedia"]).items() }.associateBy { it["id"].text() }
             val bundles = responses.flatMap { it["accountMediaBundles"].items() }.associateBy { it["id"].text() }
-            val ids = responses.flatMap { it["posts"].items() }.flatMap { it["attachments"].items() }
+            val ids = posts.flatMap { it["attachments"].items() }
                 .filter { it["contentType"].text() in MEDIA_TYPES }
                 .flatMap { attachment ->
                     val id = attachment["contentId"].text()
                     bundles[id]?.get("bundleContent")?.items()?.map { it["accountMediaId"].text() } ?: listOf(id)
                 }.filterNotNull().distinct()
-            val media = ids.mapNotNull { id -> known[id]?.let { id to it["media"] } }
-                .filter { (_, media) -> media["mimetype"].text()?.startsWith("image/") != true }
-                .map { (id, media) ->
+            val media = ids.mapNotNull { id -> known[id]?.let { id to it } }
+                .filter { (_, entry) -> entry["media"]["mimetype"].text()?.startsWith("image/") != true }
+                .map { (id, entry) ->
+                    val media = entry["media"]
                     val files = listOfNotNull(media) + media["variants"].items()
                     val playable = files.filter { file ->
                         file["locations"].items().isNotEmpty() && file["mimetype"].text()?.startsWith("image/") != true
@@ -69,7 +80,8 @@ class PostInventory private constructor(
                         accessible = playable.isNotEmpty(),
                         directUrl = playable.map { it["locations"].items().first() }.firstOrNull { it["metadata"] == null }
                             ?.get("location").text()?.takeIf { it.startsWith("https://") },
-                        fileIds = files.mapNotNull { it["id"].text() }.toSet(),
+                        files = files,
+                        previews = listOfNotNull(entry["preview"]) + entry["preview"]["variants"].items(),
                     )
                 }
             return PostInventory(media, unknown = ids.count { it !in known })

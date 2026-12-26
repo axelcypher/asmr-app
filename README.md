@@ -83,6 +83,10 @@ Weboberfläche unter Importe die Sitzung von Hand entgegen.
   liegen im Ordner des Creators und sind so sichtbar wie jeder andere Ordner.
 - **Umfang:** Es kommt nur, was das Konto selbst ansehen darf und was Ton hat. Fansly-Vorschauen zählen nicht als
   Ersatz für den Clip, Kopierschutz wird nicht umgangen. Fehlen Clips eines Beitrags, steht das beim Import.
+- **Stöbern:** Die Seite „Abos“ der Weboberfläche zeigt die neuen Beiträge der abonnierten Creator und importiert
+  eine Auswahl (API: `GET /api/sources/{provider}/posts`, MCP: `list_subscription_posts`). Sie fragt Patreon und
+  Fansly nur beim Öffnen, Aktualisieren und Nachladen. Beiträge ohne Audio und Video sind ausgeblendet; ob ein Video
+  Ton hat, zeigt erst der Import.
 - **Abgelaufen:** Lehnt die Seite die Sitzung ab, zeigen App, Weboberfläche und `list_source_accounts` das an.
 - **Scheitern plötzlich alle Importe einer Seite,** hat sie vermutlich etwas geändert: `GALLERYDL_VERSION` im
   `server/Dockerfile` erhöhen.

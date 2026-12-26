@@ -17,6 +17,7 @@ import de.axelcypher.asmr.api.MediaLinkRequest
 import de.axelcypher.asmr.api.NameRequest
 import de.axelcypher.asmr.api.OrderRequest
 import de.axelcypher.asmr.api.PlaylistRequest
+import de.axelcypher.asmr.api.SubscriptionPageDto
 import de.axelcypher.asmr.api.TriggerRequest
 import de.axelcypher.asmr.api.UpdateCreatorRequest
 import de.axelcypher.asmr.api.UpdateItemRequest
@@ -364,6 +365,23 @@ class McpTools(private val services: Services) {
             "Ob der Server bei Patreon und Fansly angemeldet ist und ob eine Anmeldung abgelaufen ist. Verbinden kann nur der Benutzer in der App oder der Weboberfläche; nie nach Cookie oder Token fragen.",
             READ, emptyList(),
         ) { _, caller -> json(get(caller, "/sources")) },
+        Tool(
+            "list_subscription_posts",
+            "Neue Beiträge der abonnierten Creator bei Patreon oder Fansly, neueste zuerst, nur mit Audio oder Video. itemId heißt schon importiert, locked nicht freigeschaltet. Importieren mit import_urls und der url. Fragt jedes Mal die Seite selbst, deshalb nur bei Bedarf aufrufen.",
+            READ,
+            listOf(
+                text("provider", "Seite", required = true, values = listOf("PATREON", "FANSLY")),
+                text("creatorId", "nur dieser Creator (creatorId eines Beitrags)"),
+                text("cursor", "nextCursor der vorigen Antwort, für ältere Beiträge"),
+            ),
+        ) { a, caller ->
+            val query = listOfNotNull(a.string("creatorId")?.let { "creator" to it }, a.string("cursor")?.let { "cursor" to it })
+            val page = ApiJson.decodeFromString<SubscriptionPageDto>(
+                get(caller, "/sources/${a.requireString("provider")}/posts", *query.toTypedArray()).bodyAsText(),
+            )
+            // Bildadressen sind lang und helfen Agenten nicht.
+            listOf(textContent(encode(page.copy(posts = page.posts.map { it.copy(imageUrl = null, creatorImageUrl = null) }))))
+        },
         Tool(
             "disconnect_source_account", "Gespeicherte Anmeldung bei Patreon oder Fansly vom Server löschen.", DESTRUCTIVE,
             listOf(text("provider", "Seite", required = true, values = listOf("PATREON", "FANSLY"))),

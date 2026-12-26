@@ -324,8 +324,7 @@ class GalleryDlDownloader(
             SourceInfo(
                 id = post.id,
                 extractor = "fansly",
-                title = content?.lineSequence()?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }?.let(::shorten)
-                    ?: "Fansly-Beitrag ${post.id}",
+                title = fanslyTitle(content, post.id),
                 uploader = meta["account"]["displayName"].text() ?: meta["account"]["username"].text(),
                 durationSeconds = null,
                 description = content,
@@ -462,6 +461,12 @@ class GalleryDlDownloader(
             return line.let { if (session != null) it.replace(session, "***") else it }
                 .replace(Regex("\\?[^\\s'\")]+"), "?…").trim().take(500)
         }
+
+        internal fun isKnownPlayer(url: String) = EMBED_SITE.containsMatchIn(url)
+
+        /** Fansly kennt keine Titel, die erste Zeile des Textes dient als solcher. */
+        internal fun fanslyTitle(content: String?, id: String): String =
+            content?.lineSequence()?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }?.let(::shorten) ?: "Fansly-Beitrag $id"
 
         internal fun plainText(html: String): String? = html
             .replace(Regex("(?i)<br\\s*/?>|</(?:p|li|h\\d|div)>"), "\n")

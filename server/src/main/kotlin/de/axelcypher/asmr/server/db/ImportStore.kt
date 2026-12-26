@@ -24,6 +24,15 @@ class ImportStore(private val db: Database, private val now: () -> Long = System
     suspend fun recent(limit: Int = 50): List<ImportJobDto> =
         db.tx { query("SELECT * FROM import_jobs ORDER BY id DESC LIMIT ?", limit) { it.toJob() } }
 
+    /** Der letzte Import jeder Adresse in [urls]; ein inzwischen gelöschter Track zählt nicht mehr. */
+    suspend fun latestByUrl(urls: List<String>): Map<String, ImportJobDto> = if (urls.isEmpty()) emptyMap() else db.tx {
+        query(
+            "SELECT j.id, j.url, j.status, i.id AS item_id, j.error, j.created_at, j.updated_at FROM import_jobs j " +
+                "LEFT JOIN items i ON i.id = j.item_id WHERE j.url IN (${urls.joinToString(",") { "?" }}) ORDER BY j.id",
+            *urls.toTypedArray(),
+        ) { it.toJob() }.associateBy { it.url }
+    }
+
     /** Jobs, die beim letzten Herunterfahren noch offen waren. */
     suspend fun unfinished(): List<ImportJobDto> = db.tx {
         query(

@@ -146,6 +146,40 @@ data class SourceAccountDto(
 @Serializable
 data class ConnectSourceRequest(val session: String)
 
+/** Beitrag eines abonnierten Creators mit Audio oder Video. */
+@Serializable
+data class SubscriptionPostDto(
+    val provider: SourceProvider,
+    val id: String,
+    /** Adresse für den Import. */
+    val url: String,
+    val title: String,
+    val creator: String? = null,
+    val creatorId: String? = null,
+    val creatorImageUrl: String? = null,
+    val publishedAt: Long? = null,
+    /** Länge der Clips zusammen, soweit die Seite sie nennt. */
+    val durationSeconds: Double? = null,
+    /** Zahl der Clips; fehlt, wenn die Seite sie nicht nennt. Ob ein Video Ton hat, zeigt erst der Import. */
+    val clips: Int? = null,
+    /** So viele davon gibt das Konto nicht frei. */
+    val lockedClips: Int = 0,
+    /** Das Konto darf keinen der Clips sehen. */
+    val locked: Boolean = false,
+    /** Vorschaubild direkt von der Seite. */
+    val imageUrl: String? = null,
+    /** Ein Track daraus, wenn der Beitrag schon importiert ist. */
+    val itemId: Long? = null,
+    /** Der letzte Import dieses Beitrags und sein Stand. */
+    val importId: Long? = null,
+    val importStatus: ImportStatus? = null,
+    val importNote: String? = null,
+)
+
+/** [hidden] Beiträge ohne Audio und Video sind weggelassen. */
+@Serializable
+data class SubscriptionPageDto(val posts: List<SubscriptionPostDto>, val nextCursor: String? = null, val hidden: Int = 0)
+
 // --- Upload und Links (Agenten) -----------------------------------------------------------------
 
 /** Angaben zu einem hochgeladenen Clip; ohne [folder] landet er im Ordner des Creators bzw. "Uploads". */
