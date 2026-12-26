@@ -2,6 +2,7 @@ package de.axelcypher.asmr.server.library
 
 import de.axelcypher.asmr.api.DETECTED_TRIGGER_LEVEL
 import de.axelcypher.asmr.api.UploadRequest
+import de.axelcypher.asmr.api.normalizeSkips
 import de.axelcypher.asmr.server.auth.sha256Hex
 import de.axelcypher.asmr.server.db.FolderPathOwner
 import de.axelcypher.asmr.server.db.ItemRecord
@@ -504,6 +505,11 @@ class LibraryScanner(
                 items.setAmbient(record.id, ambient)
                 changed = true
             }
+            val skips = normalizeSkips(sidecar.skips.orEmpty(), record.durationSeconds)
+            if (skips != record.skips) {
+                items.setSkips(record.id, skips)
+                changed = true
+            }
         }
         val rated = sidecar?.rated ?: false
         if (rated && !record.rated) {
@@ -547,6 +553,7 @@ class LibraryScanner(
             levels = sidecar?.levels?.let(::normalizeLevels) ?: TriggerTags.detect(title, description, emptyList()),
             // Ältere Metadaten-Dateien kennen das Feld nicht; andere Stärken als die der Erkennung sind von Hand.
             rated = sidecar?.rated ?: sidecar?.levels.orEmpty().values.any { it != DETECTED_TRIGGER_LEVEL },
+            skips = sidecar?.skips.orEmpty(),
         )
     }
 
@@ -571,7 +578,10 @@ class LibraryScanner(
     private fun relativePath(file: Path) = file.relativeTo(mediaDir).toString().replace('\\', '/')
 
     private fun ItemRecord.toSidecar() =
-        SidecarMetadata(title, creator, levels.takeIf { it.isNotEmpty() || rated }, sourceUrl, ambient.takeIf { it }, description, rated.takeIf { it })
+        SidecarMetadata(
+            title, creator, levels.takeIf { it.isNotEmpty() || rated }, sourceUrl, ambient.takeIf { it }, description,
+            rated.takeIf { it }, skips.takeIf { it.isNotEmpty() },
+        )
 
     companion object {
         /** Cover, die im Datenordner statt auf dem NAS liegen (erzeugte Video-Vorschauen). */

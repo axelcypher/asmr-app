@@ -38,10 +38,13 @@ class AppContainer(context: Context) {
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(30_000)
 
-    val offline = OfflineStore(context, asmrClient.httpClient, httpDataSourceFactory)
+    val offline = OfflineStore(context, asmrClient, httpDataSourceFactory)
 
     val playbackEngine by lazy {
-        PlaybackEngine(context, sessionStore, playbackSettings, offline.playbackDataSourceFactory)
+        PlaybackEngine(
+            context, sessionStore, playbackSettings, offline.playbackDataSourceFactory,
+            latestSkips = offline::latestSkips,
+        )
     }
 
     /** Redirects vom SSO-Login (`de.axelcypher.asmr://sso?...`), von der MainActivity eingespeist. */

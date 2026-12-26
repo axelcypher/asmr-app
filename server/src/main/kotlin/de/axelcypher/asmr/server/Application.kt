@@ -21,6 +21,7 @@ import de.axelcypher.asmr.server.library.FfmpegExtractor
 import de.axelcypher.asmr.server.library.LibraryException
 import de.axelcypher.asmr.server.library.LibraryScanner
 import de.axelcypher.asmr.server.library.MediaExtractor
+import de.axelcypher.asmr.server.library.SeekableAudio
 import de.axelcypher.asmr.server.library.StorageException
 import de.axelcypher.asmr.server.mcp.ChatFiles
 import de.axelcypher.asmr.server.mcp.HttpChatFiles
@@ -98,6 +99,7 @@ class Services(
     val avatarDir: Path,
     /** Schneidet Ton und Bilder für Agenten aus Tracks. */
     val extractor: MediaExtractor = FfmpegExtractor(),
+    val seekableAudio: SeekableAudio = SeekableAudio(avatarDir.resolveSibling("tmp").resolve("seekable"), extractor),
     val links: LinkStore = LinkStore(avatarDir.resolveSibling("uploads")),
     val chatFiles: ChatFiles = HttpChatFiles(),
     /** Basis der Links für Agenten; null nimmt die Adresse aus der Anfrage. */

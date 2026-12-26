@@ -10,11 +10,14 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.test.utils.FakeRenderer
 import androidx.test.core.app.ApplicationProvider
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.SkipDto
 import de.axelcypher.asmr.data.settings.PlaybackSettings
 import de.axelcypher.asmr.data.settings.Session
 import de.axelcypher.asmr.data.settings.SessionStore
@@ -27,8 +30,12 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -46,7 +53,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 
-/** Echte Player mit einem stillen WAV aus dem Speicher, ohne Tonausgabe; die Uhr läuft über Robolectric. */
+/** Echte Player mit einem WAV aus dem Speicher, ohne Tonausgabe; die Uhr läuft über Robolectric. */
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
@@ -60,6 +67,15 @@ class PlaybackEngineTest {
     /** Fehler für die nächsten Zugriffe, danach antwortet der "Server" wieder. */
     private val failures = ConcurrentLinkedQueue<IOException>()
 
+    /** Wie viel alle Player zusammen geladen haben. */
+    private val bytesRead = AtomicLong()
+
+    /** Welche Sekunden der Datei jeder Player zur Ausgabe gebracht hat, die Hauptspur zuerst. */
+    private val heard = CopyOnWriteArrayList<MutableSet<Int>>()
+
+    /** Antwort des Servers auf die Frage nach Markern. */
+    private var answer: suspend (List<Long>) -> Map<Long, List<SkipDto>>? = { null }
+
     @Before
     fun start() {
         val session = SessionStore(PreferenceDataStoreFactory.create { folder.root.resolve("session.preferences_pb") })
@@ -68,13 +84,22 @@ class PlaybackEngineTest {
         engine = PlaybackEngine(
             ApplicationProvider.getApplicationContext<Context>(), session, settings,
             dataSourceFactory = {
-                ByteArrayDataSource { uri ->
+                val source = ByteArrayDataSource { uri ->
                     failures.poll()?.let { throw it }
-                    if (uri.path!!.contains("/$BROKEN/")) ByteArray(64) else SILENCE
+                    when {
+                        uri.path!!.contains("/$BROKEN/") -> ByteArray(64)
+                        uri.path!!.contains("/$VARIABLE/") -> VARIABLE_SOUND
+                        else -> SOUND
+                    }
+                }
+                object : DataSource by source {
+                    override fun read(buffer: ByteArray, offset: Int, length: Int) =
+                        source.read(buffer, offset, length).also { if (it > 0) bytesRead.addAndGet(it.toLong()) }
                 }
             },
             // Ohne Tonausgabe: die Position folgt dann genau der Testuhr.
-            renderersFactory = { _, _, _, _, _ -> arrayOf(FakeRenderer(C.TRACK_TYPE_AUDIO)) },
+            renderersFactory = { _, _, _, _, _ -> arrayOf(ListeningRenderer(ConcurrentHashMap.newKeySet<Int>().also(heard::add))) },
+            latestSkips = { answer(it) },
         )
     }
 
@@ -291,6 +316,131 @@ class PlaybackEngineTest {
         until("nach einer Minute wieder da") { status()[0] == Playing }
     }
 
+    @Test
+    fun `uebersprungene teile fehlen in laenge, position und ton`() {
+        engine.play(listOf(item(1, SkipDto(0.0, 10.0), SkipDto(100.0, 290.0)), item(2)), 0)
+        until("läuft") { status()[0] == Playing && engine.durationMs == 100_000L }
+        until("hört Sekunde 10") { 10 in heard[0] }
+        // Über den Schnitt hinweg: weiter mit Sekunde 290 der Datei, für den Hörer Sekunde 90.
+        engine.seekTo(89_000)
+        until("hinter dem Schnitt") { engine.positionMs in 90_500..95_000 }
+        assertEquals(1L, engine.player.value.current?.id)
+        assertEquals(emptyList<Int>(), heard[0].filter { it < 10 || it in 100 until 290 })
+        assertTrue("${heard[0]}", heard[0].containsAll(listOf(99, 290)))
+        engine.seekBack()
+        assertTrue(engine.positionMs in 75_000..81_000)
+        engine.seekTo(99_500)
+        until("nächster Titel") { engine.player.value.current?.id == 2L && status()[0] == Playing }
+        assertEquals(SECONDS * 1_000L, engine.durationMs)
+    }
+
+    @Test
+    fun `sleep-timer am ende des titels rechnet ohne uebersprungene teile`() {
+        engine.play(listOf(item(1, SkipDto(20.0, 300.0))), 0)
+        until("läuft") { status()[0] == Playing && engine.durationMs == 20_000L }
+        engine.sleepAtEndOfTrack()
+        until("Timer läuft") { engine.sleepTimer.value != null }
+        assertTrue(engine.sleepTimer.value!!.endsAt - System.currentTimeMillis() <= 20_000)
+    }
+
+    @Test
+    fun `loop und zusatzspur ueberspringen auch`() {
+        engine.play(listOf(item(1, SkipDto(0.0, 298.0))), 0)
+        engine.mainPlayer.repeatMode = Player.REPEAT_MODE_ONE
+        engine.setLayer(0, item(2, SkipDto(5.0, 299.0)))
+        until("beide laufen") { status() == listOf(Playing, Playing, null) }
+        repeat(400) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)); Thread.sleep(2) }
+        until("laufen nach mehreren Runden noch") { status() == listOf(Playing, Playing, null) }
+        assertEquals(setOf(298, 299), heard[0].toSet())
+        assertEquals(setOf(0, 1, 2, 3, 4, 299), heard[1].toSet())
+    }
+
+    @Test
+    fun `marker vom server ersetzen alte, ohne antwort gelten die bekannten`() {
+        answer = { ids -> ids.associateWith { listOf(SkipDto(100.0, 300.0)) } }
+        engine.play(listOf(item(1)), 0)
+        until("neue Marker") { engine.durationMs == 100_000L }
+        assertEquals(listOf(SkipDto(100.0, 300.0)), engine.player.value.current?.skips)
+        engine.setLayer(0, item(2))
+        until("auch auf Spur 2") { status()[1] == Playing }
+        assertEquals(listOf(SkipDto(100.0, 300.0)), engine.layers.value[0]?.item?.skips)
+
+        answer = { delay(60_000); emptyMap() }
+        engine.play(listOf(item(3, SkipDto(0.0, 250.0))), 0)
+        until("bekannte Marker") { engine.player.value.current?.id == 3L && engine.durationMs == 50_000L }
+    }
+
+    @Test
+    fun `geaenderte marker gelten beim wiedereinschalten einer spur`() {
+        engine.play(listOf(item(1)), 0)
+        engine.setLayer(0, item(2))
+        until("laufen") { status() == listOf(Playing, Playing, null) }
+        engine.toggleLayer(0)
+        until("aus") { status()[1] == Off }
+        answer = { ids -> ids.associateWith { listOf(SkipDto(0.0, 200.0)) } }
+        heard[1].clear()
+        engine.toggleLayer(0)
+        until("wieder an") { status()[1] == Playing }
+        until("hört Sekunde 200") { 200 in heard[1] }
+        assertTrue("${heard[1]}", heard[1].all { it >= 200 })
+    }
+
+    @Test
+    fun `der zuletzt gestartete titel gewinnt`() {
+        answer = { ids -> if (1L in ids) delay(500); emptyMap() }
+        engine.play(listOf(item(1)), 0)
+        engine.play(listOf(item(2)), 0)
+        until("läuft") { status()[0] == Playing }
+        idle(); idle()
+        assertEquals(2L, engine.player.value.current?.id)
+    }
+
+    @Test
+    fun `mp3 mit variabler bitrate wird genau geschnitten`() {
+        engine.play(listOf(item(VARIABLE, SkipDto(0.0, 41.0), SkipDto(45.0, 200.0), SkipDto(204.0, 290.0))), 0)
+        until("läuft") { status()[0] == Playing }
+        assertEquals(18_000.0, engine.durationMs!!.toDouble(), 100.0)
+        until("zu Ende") { status()[0] == Ended }
+        assertEquals((41..44) + (200..203) + (290..299), heard[0].sorted())
+        // Jeder Teil liest dort weiter, wo die Datei schon bekannt ist, statt wieder von vorne.
+        assertTrue("$bytesRead", bytesRead.get() < VARIABLE_SOUND.size * 1.5)
+        // Auch nach dem Spulen mitten in einen Teil.
+        heard[0].clear()
+        engine.seekTo(6_500)
+        until("spielt wieder") { 203 in heard[0] }
+        assertEquals(emptyList<Int>(), heard[0].filter { it < 202 })
+    }
+
+    @Test
+    fun `zu grosse laenge vom server stuerzt nicht ab`() {
+        // Der letzte Teil beginnt erst hinter dem echten Ende der Datei.
+        engine.play(listOf(item(1, SkipDto(5.0, 300.1)).copy(durationSeconds = 301.0), item(2, SkipDto(5.0, 350.0)).copy(durationSeconds = 400.0)), 0)
+        engine.setLayer(0, item(3, SkipDto(2.0, 350.0)).copy(durationSeconds = 400.0))
+        until("nächster Titel") { engine.player.value.current?.id == 2L && status()[0] == Playing }
+        until("zu Ende") { status()[0] == Ended }
+        assertEquals((0..4).toSet(), heard[0].toSet())
+        until("Spur 2 läuft im Loop weiter") { status()[1] == Playing }
+        assertEquals((0..1).toSet(), heard[1].toSet())
+    }
+
+    @Test
+    fun `pause kurz nach dem antippen gilt`() {
+        engine.play(listOf(item(1)), 0)
+        until("läuft") { status()[0] == Playing }
+        answer = { delay(500); emptyMap() }
+        engine.play(listOf(item(2)), 0)
+        engine.togglePlay()
+        until("geladen, aber pausiert") { engine.player.value.current?.id == 2L && status()[0] == Paused }
+        engine.togglePlay()
+        until("läuft auf Wunsch") { status()[0] == Playing }
+    }
+
+    @Test
+    fun `marker, die nichts uebrig lassen, spielen den ganzen titel`() {
+        engine.play(listOf(item(1, SkipDto(0.0, 300.0))), 0)
+        until("läuft") { status()[0] == Playing && engine.durationMs == SECONDS * 1_000L }
+    }
+
     private fun notFound() = HttpDataSource.InvalidResponseCodeException(
         404, "Not Found", null, emptyMap(), DataSpec(Uri.parse("http://asmr.test")), ByteArray(0),
     )
@@ -320,20 +470,61 @@ class PlaybackEngineTest {
         fail("$what: ${status()}, Timer ${engine.sleepTimer.value}")
     }
 
-    private fun item(id: Long) = ItemDto(id, "Track $id", null, SECONDS.toDouble(), emptyList(), false, false, null, 0)
+    private fun item(id: Long, vararg skips: SkipDto) =
+        ItemDto(id, "Track $id", null, SECONDS.toDouble(), emptyList(), false, false, null, 0, skips = skips.toList())
 
     private companion object {
         /** Lang genug, dass die schnell laufende Testuhr nicht mitten im Test ans Ende kommt. */
         const val SECONDS = 300
         const val BROKEN = 99L
-        val SILENCE = silence()
+        const val VARIABLE = 98L
+        val SOUND = sound()
+        val VARIABLE_SOUND = variableSound()
 
-        fun silence(): ByteArray {
+        /** Jeder Abtastwert ist die Nummer seiner Sekunde. */
+        fun sound(): ByteArray {
             val data = SECONDS * 8_000 * 2
             return ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN)
                 .put("RIFF".toByteArray()).putInt(36 + data).put("WAVEfmt ".toByteArray()).putInt(16)
                 .putShort(1).putShort(1).putInt(8_000).putInt(16_000).putShort(2).putShort(16)
-                .put("data".toByteArray()).putInt(data).array()
+                .put("data".toByteArray()).putInt(data)
+                .apply { repeat(SECONDS * 8_000) { putShort((it / 8_000).toShort()) } }
+                .array()
         }
+
+        /**
+         * MP3 mit variabler Bitrate, abwechselnd 40 s laut und 40 s Pause, und einer Xing-Tabelle, die von
+         * gleichmäßiger Bitrate ausgeht. Jedes Frame (44,1 kHz, Stereo) enthält die Nummer seiner Sekunde.
+         */
+        fun variableSound(): ByteArray {
+            val frames = SECONDS * 44_100 / 1_152
+            val body = java.io.ByteArrayOutputStream()
+            repeat(frames) { frame ->
+                val second = frame * 1_152 / 44_100
+                val (rate, size) = if (second / 40 % 2 == 0) 0xB0 to 626 else 0x10 to 104
+                body.write(ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).put(byteArrayOf(-1, 0xFB.toByte(), rate.toByte(), 0)).putShort(second.toShort()).array())
+            }
+            val head = ByteBuffer.allocate(626).put(byteArrayOf(-1, 0xFB.toByte(), 0xB0.toByte(), 0)).also { it.position(36) }
+                .put("Xing".toByteArray()).putInt(7).putInt(frames).putInt(626 + body.size())
+                .put(ByteArray(100) { (it * 256 / 100).toByte() })
+            return head.array() + body.toByteArray()
+        }
+    }
+}
+
+/** Merkt sich, was ausgegeben würde (siehe [PlaybackEngineTest] für den Inhalt des WAV). */
+@OptIn(UnstableApi::class)
+private class ListeningRenderer(private val heard: MutableSet<Int>) : FakeRenderer(C.TRACK_TYPE_AUDIO) {
+    override fun shouldProcessBuffer(bufferTimeUs: Long, playbackPositionUs: Long): Boolean {
+        val process = super.shouldProcessBuffer(bufferTimeUs, playbackPositionUs)
+        if (process) {
+            val data = ReflectionHelpers.getField<DecoderInputBuffer>(this, "buffer").data!!.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            if (data.get(0) == (-1).toByte() && data.get(1) == 0xFB.toByte()) {
+                heard += data.getShort(4).toInt()
+            } else {
+                for (i in 0 until data.position() step 2) heard += data.getShort(i).toInt()
+            }
+        }
+        return process
     }
 }

@@ -1,10 +1,14 @@
 package de.axelcypher.asmr.server.db
 
+import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
 import de.axelcypher.asmr.api.ItemSort
+import de.axelcypher.asmr.api.SkipDto
 import de.axelcypher.asmr.api.TagDto
+import de.axelcypher.asmr.api.normalizeSkips
 import de.axelcypher.asmr.server.library.isVideo
+import kotlinx.serialization.builtins.ListSerializer
 import java.sql.Connection
 import java.sql.ResultSet
 
@@ -24,6 +28,7 @@ data class NewItem(
     val ambient: Boolean = false,
     /** Die Trigger stammen von einem Menschen oder Agenten, nicht nur aus der Erkennung. */
     val rated: Boolean = false,
+    val skips: List<SkipDto> = emptyList(),
 )
 
 data class ItemFiles(val audioPath: String, val coverPath: String?)
@@ -40,6 +45,8 @@ data class ItemRecord(
     val ambient: Boolean = false,
     val description: String? = null,
     val rated: Boolean = false,
+    val durationSeconds: Double? = null,
+    val skips: List<SkipDto> = emptyList(),
 )
 
 /**
@@ -59,7 +66,7 @@ data class ItemQuery(
     val category: CategoryMembers? = null,
     /** Nur Ambiente: markierte Tracks oder Tracks in diesen Ordnern. */
     val ambientFolders: List<String>? = null,
-    /** Länge in Sekunden (jeweils inklusive). */
+    /** Hörbare Länge in Sekunden, ohne übersprungene Teile (jeweils inklusive). */
     val minDuration: Double? = null,
     val maxDuration: Double? = null,
     /** Nur Tracks ohne einen einzigen Trigger. */
@@ -85,6 +92,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             item.sourceUrl, item.sourceKey, now(), item.ambient, item.rated,
         )
         setLevels(id, item.levels)
+        writeSkips(id, item.skips)
         id
     }
 
@@ -151,11 +159,11 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         q.category?.let { anyOf(where, args, it.itemIds, it.folders, extra = null) }
         q.ambientFolders?.let { anyOf(where, args, emptySet(), it, extra = "i.is_ambient = 1") }
         q.minDuration?.let {
-            where += "i.duration_seconds >= ?"
+            where += "i.duration_seconds - i.skipped_seconds >= ?"
             args += it
         }
         q.maxDuration?.let {
-            where += "i.duration_seconds <= ?"
+            where += "i.duration_seconds - i.skipped_seconds <= ?"
             args += it
         }
         hiddenClause(viewer, where, args)
@@ -215,6 +223,18 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
 
     suspend fun setRated(id: Long, rated: Boolean) = db.tx { update("UPDATE items SET is_rated = ? WHERE id = ?", rated, id) }
 
+    suspend fun setSkips(id: Long, skips: List<SkipDto>) = db.tx { writeSkips(id, skips) }
+
+    /** Übersprungene Teile der sichtbaren Tracks aus [ids]; ohne Teile eine leere Liste. */
+    suspend fun skips(viewer: Viewer, ids: List<Long>): Map<Long, List<SkipDto>> = if (ids.isEmpty()) emptyMap() else db.tx {
+        val where = mutableListOf("i.id IN (${ids.joinToString { "?" }})")
+        val args = ids.toMutableList<Any?>()
+        hiddenClause(viewer, where, args)
+        query("SELECT i.id, i.skips FROM items i WHERE ${where.joinToString(" AND ")}", *args.toTypedArray()) {
+            it.getLong("id") to it.getSkips()
+        }.toMap()
+    }
+
     /** Setzt alles, was in der Metadaten-Datei steht, auf den Stand von [record] zurück. */
     suspend fun restore(record: ItemRecord) = db.tx {
         update(
@@ -222,6 +242,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             record.title, record.creator, record.description, record.ambient, record.rated, record.id,
         )
         setLevels(record.id, record.levels)
+        writeSkips(record.id, record.skips)
     }
 
     suspend fun setPaths(id: Long, audioPath: String, coverPath: String?) = db.tx {
@@ -353,6 +374,17 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         }
     }
 
+    private fun Connection.writeSkips(itemId: Long, skips: List<SkipDto>) {
+        val duration = queryOne("SELECT duration_seconds FROM items WHERE id = ?", itemId) { it.getDoubleOrNull("duration_seconds") }
+        val clean = normalizeSkips(skips, duration)
+        update(
+            "UPDATE items SET skips = ?, skipped_seconds = ? WHERE id = ?",
+            ApiJson.encodeToString(SKIPS, clean), clean.sumOf { it.endSeconds - it.startSeconds }, itemId,
+        )
+    }
+
+    private fun ResultSet.getSkips(): List<SkipDto> = ApiJson.decodeFromString(SKIPS, getString("skips"))
+
     /** Stärkste zuerst, bei Gleichstand alphabetisch. */
     private fun Connection.levelsOf(itemId: Long): Map<String, Int> =
         query("SELECT tag, level FROM item_tags WHERE item_id = ? ORDER BY level DESC, tag", itemId) {
@@ -382,6 +414,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             isRated = getInt("is_rated") == 1,
             isVideo = isVideo(audioPath),
             hasOwnCover = coverPath != null && coverPath.substringBeforeLast('.') == audioPath.substringBeforeLast('.'),
+            skips = getSkips(),
         )
     }
 
@@ -396,9 +429,12 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         ambient = getInt("is_ambient") == 1,
         description = getString("description"),
         rated = getInt("is_rated") == 1,
+        durationSeconds = getDoubleOrNull("duration_seconds"),
+        skips = getSkips(),
     )
 
     private companion object {
+        val SKIPS = ListSerializer(SkipDto.serializer())
         const val CREATOR_JOIN = "LEFT JOIN creators c ON c.name = i.creator"
 
         /** Der erste Parameter ist immer die Benutzer-ID für den Favoriten-Join. */

@@ -82,6 +82,8 @@ data class ItemDto(
     val isVideo: Boolean = false,
     /** Das Cover gehört nur diesem Track; sonst stammt es von Ordner, Vorschaubild oder Creator. */
     val hasOwnCover: Boolean = false,
+    /** Teile, die der Player überspringt; [durationSeconds] bleibt die Länge der Datei, siehe [playedSeconds]. */
+    val skips: List<SkipDto> = emptyList(),
 )
 
 @Serializable
@@ -102,6 +104,8 @@ data class UpdateItemRequest(
     val description: String? = null,
     /** Ändert nur diese Trigger, die übrigen bleiben; Stärke 0 entfernt einen Trigger. */
     val levelChanges: Map<String, Int>? = null,
+    /** Ersetzt alle übersprungenen Teile; leer spielt wieder den ganzen Track. */
+    val skips: List<SkipDto>? = null,
 )
 
 @Serializable
@@ -217,7 +221,12 @@ data class UploadProgressDto(val receivedBytes: Long)
 
 /** Link auf den Track; mit [startSeconds] oder [durationSeconds] auf einen MP3-Ausschnitt statt auf die Originaldatei. */
 @Serializable
-data class MediaLinkRequest(val startSeconds: Double? = null, val durationSeconds: Double? = null)
+data class MediaLinkRequest(
+    val startSeconds: Double? = null,
+    val durationSeconds: Double? = null,
+    /** Wie im Player: ohne die übersprungenen Teile. */
+    val applySkips: Boolean = false,
+)
 
 // --- Fehler -------------------------------------------------------------------------------------
 

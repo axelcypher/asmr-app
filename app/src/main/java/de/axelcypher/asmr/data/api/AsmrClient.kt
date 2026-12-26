@@ -16,6 +16,8 @@ import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
 import de.axelcypher.asmr.api.LoginRequest
 import de.axelcypher.asmr.api.LoginResponse
+import de.axelcypher.asmr.api.SkipDto
+import de.axelcypher.asmr.api.SkipsDto
 import de.axelcypher.asmr.api.SourceAccountDto
 import de.axelcypher.asmr.api.SourceProvider
 import de.axelcypher.asmr.api.SsoExchangeRequest
@@ -189,6 +191,10 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
             contentType(ContentType.Application.Json)
             setBody(request)
         }.body()
+
+    /** Übersprungene Teile je Track; IDs, die der Server nicht (mehr) kennt, fehlen. */
+    suspend fun skips(ids: List<Long>): Map<Long, List<SkipDto>> =
+        httpClient.get("${base()}/api/items/skips") { parameter("ids", ids.joinToString(",")) }.body<SkipsDto>().skips
 
     suspend fun deleteItem(id: Long) {
         httpClient.delete("${base()}/api/items/$id")

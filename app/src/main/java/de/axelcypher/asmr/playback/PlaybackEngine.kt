@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.SkipDto
 import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.data.settings.PlaybackSettings
 import de.axelcypher.asmr.data.settings.SessionStore
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Ein laufender Sleep-Timer: um [endsAt] (Uhrzeit in ms) ist alles still. */
 data class SleepTimerState(val endsAt: Long, val fadeMillis: Long, val isFading: Boolean = false)
@@ -66,8 +68,16 @@ class PlaybackEngine(
     /** Liest heruntergeladene Tracks lokal, alles andere vom Server (mit Session-Token). */
     val dataSourceFactory: DataSource.Factory,
     private val renderersFactory: RenderersFactory = DefaultRenderersFactory(context),
+    /** Aktuelle Marker vom Server; null, wenn er nicht antwortet. */
+    private val latestSkips: suspend (List<Long>) -> Map<Long, List<SkipDto>>? = { null },
 ) {
     private val scope: CoroutineScope = MainScope()
+
+    private val sourceFactory = DefaultMediaSourceFactory(dataSourceFactory).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
+
+    /** Für einen beschnittenen Track; seine Teile teilen sich den Index der Datei. */
+    private fun trimmedFactory() =
+        DefaultMediaSourceFactory(dataSourceFactory, ExactSeekExtractors()).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
 
     val mainPlayer: ExoPlayer = buildPlayer(context, handleAudioFocus = true, TARGET_BUFFER_BYTES)
         .apply { setHandleAudioBecomingNoisy(true) }
@@ -82,9 +92,7 @@ class PlaybackEngine(
      * nicht auf, und [recoverOnError] startet nach einem Fehler trotzdem an derselben Stelle neu.
      */
     private fun buildPlayer(context: Context, handleAudioFocus: Boolean, bufferBytes: Int): ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
-        .setMediaSourceFactory(
-            DefaultMediaSourceFactory(dataSourceFactory).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy()),
-        )
+        .setMediaSourceFactory(sourceFactory)
         .setLoadControl(
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(MIN_BUFFER_MS, MAX_BUFFER_MS, 2_500, 5_000)
@@ -163,6 +171,13 @@ class PlaybackEngine(
     val sleepTimer: StateFlow<SleepTimerState?> = _sleepTimer
 
     private var timerJob: Job? = null
+    private var playJob: Job? = null
+
+    /** Pausiert, während [play] noch nach den Markern fragte: dann bleibt es dabei. */
+    private var pausedWhileLoading = false
+
+    /** Was im Player der Zusatzspur steckt, mit den Markern von damals; null = nichts. */
+    private val loadedLayers = arrayOfNulls<ItemDto>(LAYER_COUNT)
 
     /** 1 = normal, sinkt beim Ausblenden des Sleep-Timers auf 0. */
     private var fadeFactor = 1f
@@ -179,7 +194,10 @@ class PlaybackEngine(
                 }
             }
 
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncLayers()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                pausedWhileLoading = !playWhenReady
+                syncLayers()
+            }
 
             // Vorübergehend kein Audio-Fokus (Anruf, Navigation): Zusatzspuren schweigen mit.
             override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = syncLayers()
@@ -206,12 +224,16 @@ class PlaybackEngine(
     fun play(queue: List<ItemDto>, startIndex: Int) {
         repeatBeforeAmbient?.let { mainPlayer.repeatMode = it }
         repeatBeforeAmbient = null
-        scope.launch {
+        // Wer schnell weitertippt, will nur den letzten Titel.
+        playJob?.cancel()
+        pausedWhileLoading = false
+        playJob = scope.launch {
             val session = sessionStore.current() ?: return@launch
-            mainPlayer.setMediaItems(queue.map { it.toMediaItem(session.serverUrl) }, startIndex, 0L)
+            val current = withLatestSkips(queue)
+            mainPlayer.setMediaSources(current.map { it.toMediaSource(session.serverUrl) }, startIndex, 0L)
             mainPlayer.prepare()
-            mainPlayer.play()
-            _player.update { it.copy(queue = queue) }
+            if (!pausedWhileLoading) mainPlayer.play()
+            _player.update { it.copy(queue = current) }
             syncLayers()
         }
     }
@@ -304,11 +326,10 @@ class PlaybackEngine(
      */
     fun setLayer(slot: Int, item: ItemDto, volume: Float = _layers.value[slot]?.volume ?: DEFAULT_LAYER_VOLUME) {
         _layers.value.forEachIndexed { other, layer -> if (other != slot && layer?.item?.id == item.id) clearLayer(other) }
-        val current = _layers.value[slot]
         updateLayer(slot) { LayerState(item, volume, enabled = true) }
         scope.launch {
             settings.saveLayer(slot, item, volume)
-            if (current?.item?.id != item.id || layerPlayers[slot].mediaItemCount == 0) loadLayer(slot, item)
+            loadLayer(slot, item)
             syncLayers()
         }
     }
@@ -317,7 +338,7 @@ class PlaybackEngine(
         val layer = _layers.value[slot] ?: return
         updateLayer(slot) { it?.copy(enabled = !it.enabled) }
         scope.launch {
-            if (!layer.enabled && layerPlayers[slot].mediaItemCount == 0) loadLayer(slot, layer.item)
+            if (!layer.enabled) loadLayer(slot, layer.item)
             syncLayers()
         }
     }
@@ -337,6 +358,7 @@ class PlaybackEngine(
         updateLayer(slot) { null }
         layerPlayers[slot].stop()
         layerPlayers[slot].clearMediaItems()
+        loadedLayers[slot] = null
         syncState()
         scope.launch { settings.clearLayer(slot) }
     }
@@ -347,12 +369,30 @@ class PlaybackEngine(
     private fun updateLayer(slot: Int, change: (LayerState?) -> LayerState?) =
         _layers.update { layers -> layers.mapIndexed { index, layer -> if (index == slot) change(layer) else layer } }
 
+    /** Lädt [item] in den Player des Platzes; steckt er dort schon mit denselben Markern, bleibt alles, wie es ist. */
     private suspend fun loadLayer(slot: Int, item: ItemDto) {
         val session = sessionStore.current() ?: return
+        val current = withLatestSkips(listOf(item)).single()
         // Inzwischen entfernt oder durch einen anderen Sound ersetzt?
-        if (_layers.value[slot]?.item?.id != item.id) return
-        layerPlayers[slot].setMediaItem(item.toMediaItem(session.serverUrl))
-        layerPlayers[slot].prepare()
+        val layer = _layers.value[slot]?.takeIf { it.item.id == item.id } ?: return
+        updateLayer(slot) { it?.copy(item = it.item.copy(skips = current.skips)) }
+        val loaded = loadedLayers[slot]
+        if (loaded?.id != current.id || loaded.skips != current.skips) {
+            loadedLayers[slot] = current
+            layerPlayers[slot].setMediaSource(current.toMediaSource(session.serverUrl))
+            layerPlayers[slot].prepare()
+        }
+        // Zuletzt, denn währenddessen kann der Platz schon wieder frei werden.
+        if (current.skips != layer.item.skips) settings.saveLayer(slot, current, layer.volume)
+    }
+
+    /**
+     * Marker können sich geändert haben, seit die Liste geladen oder der Track heruntergeladen wurde.
+     * Antwortet der Server nicht sofort, gelten die bekannten.
+     */
+    private suspend fun withLatestSkips(items: List<ItemDto>): List<ItemDto> {
+        val latest = withTimeoutOrNull(SKIPS_TIMEOUT_MS) { latestSkips(items.map { it.id }) } ?: return items
+        return items.map { item -> latest[item.id]?.let { item.copy(skips = it) } ?: item }
     }
 
     /** Zusatzspuren laufen, solange die Hauptspur abspielen will (auch nach deren Ende). */
@@ -477,6 +517,9 @@ class PlaybackEngine(
         hasError = playerError?.let { isRefused(it.errorCode) || !isRecoverable(it.errorCode) } == true,
     )
 
+    private fun ItemDto.toMediaSource(serverUrl: String) =
+        toMediaItem(serverUrl).let { if (skips.isEmpty()) sourceFactory.createMediaSource(it) else trimmedFactory().trimmed(it, this) }
+
     private fun ItemDto.toMediaItem(serverUrl: String) = MediaItem.Builder()
         .setMediaId(id.toString())
         .setUri(AsmrClient.audioUrl(serverUrl, id).toUri())
@@ -494,6 +537,7 @@ class PlaybackEngine(
         /** Ohne nächsten Titel zum Ausweichen: langsam weiter probieren. */
         const val REFUSED_RETRY_MS = 60_000L
         const val FOCUS_POLL_MS = 1_000L
+        const val SKIPS_TIMEOUT_MS = 1_000L
         const val SEEK_STEP_MS = 15_000L
         const val MIN_BUFFER_MS = 60_000
         const val MAX_BUFFER_MS = 30 * 60_000

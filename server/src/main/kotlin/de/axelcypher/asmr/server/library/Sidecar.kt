@@ -1,6 +1,7 @@
 package de.axelcypher.asmr.server.library
 
 import de.axelcypher.asmr.api.ApiJson
+import de.axelcypher.asmr.api.SkipDto
 import kotlinx.serialization.Serializable
 import java.nio.file.Files
 import java.nio.file.Path
@@ -26,6 +27,8 @@ data class SidecarMetadata(
     val description: String? = null,
     /** Trigger bestätigt oder geändert, nicht nur automatisch erkannt. */
     val rated: Boolean? = null,
+    /** Teile, die der Player überspringt. */
+    val skips: List<SkipDto>? = null,
 )
 
 object Sidecars {

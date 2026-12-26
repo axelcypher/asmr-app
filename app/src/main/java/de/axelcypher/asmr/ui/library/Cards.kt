@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.playedSeconds
 import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.playback.OfflineState
 import de.axelcypher.asmr.ui.AppIcons
@@ -92,7 +93,7 @@ fun TrackCard(
     ) {
         Box {
             Cover(context.coverUrl(item), AppIcons.Play, Modifier.fillMaxWidth())
-            item.durationSeconds?.let {
+            item.playedSeconds?.let {
                 Badge(formatDuration(it), Modifier.align(Alignment.BottomEnd))
             }
             if (download != null) {
