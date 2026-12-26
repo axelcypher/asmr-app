@@ -22,8 +22,12 @@ class PostInventory private constructor(
     val unknown: Int = 0,
     /** Clips im Anhang bei Patreon, für die es keine Adresse gibt. */
     val missingAttachments: Int = 0,
+    /** Clips im Anhang älterer Patreon-Beiträge; ob sie ladbar sind, zeigt erst der Versuch. */
+    val oldAttachments: List<OldAttachment> = emptyList(),
     val hasArchive: Boolean = false,
 ) {
+    class OldAttachment(val name: String, val url: String)
+
     /** [directUrl] fehlt bei Streams. */
     class Media(val id: String, val accessible: Boolean, val directUrl: String?, val fileIds: Set<String>)
 
@@ -74,12 +78,18 @@ class PostInventory private constructor(
             val included = post["included"].items().filter { it["type"].text() == "media" }.associateBy { it["id"].text() }
             val attachments = post["data"]["relationships"]["attachments_media"]["data"].items()
                 .mapNotNull { included[it["id"].text()]?.get("attributes") }
-            fun extension(file: JsonElement) = file["file_name"].text().orEmpty().substringAfterLast('.', "").lowercase()
+            val includedOld = post["included"].items().filter { it["type"].text() == "attachment" }.associateBy { it["id"].text() }
+            val old = post["data"]["relationships"]["attachments"]["data"].items()
+                .mapNotNull { includedOld[it["id"].text()]?.get("attributes") }
+                .map { OldAttachment(it["name"].text().orEmpty(), it["url"].text().orEmpty()) }
+            fun extension(name: String?) = name.orEmpty().substringAfterLast('.', "").lowercase()
+            val names = attachments.map { it["file_name"].text() } + old.map { it.name } + post["data"]["attributes"]["post_file"]["name"].text()
             return PostInventory(
                 missingAttachments = attachments.count {
-                    it["download_url"].text() == null && extension(it) !in GalleryDlDownloader.SKIPPED_EXTENSIONS
+                    it["download_url"].text() == null && extension(it["file_name"].text()) !in GalleryDlDownloader.SKIPPED_EXTENSIONS
                 },
-                hasArchive = attachments.any { extension(it) in GalleryDlDownloader.ARCHIVE_EXTENSIONS },
+                oldAttachments = old.filter { extension(it.name) !in GalleryDlDownloader.SKIPPED_EXTENSIONS },
+                hasArchive = names.any { extension(it) in GalleryDlDownloader.ARCHIVE_EXTENSIONS },
             )
         }
     }

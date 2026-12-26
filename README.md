@@ -211,7 +211,6 @@ Resource Sync auf `vm-docker-01`. Dafür braucht das Repo das Secret `GITOPS_DEP
 ## Offene Fragen
 
 - Fortschritt merken: nur für lange Items (etwa > 30 min)?
-- Patreon-Beiträge nur für Mitglieder importieren (bräuchte die Cookies eines angemeldeten Kontos)?
 
 ## Entwicklung
 

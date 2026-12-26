@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
@@ -17,6 +19,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -33,6 +36,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -41,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -123,8 +128,9 @@ fun SourceLoginScreen(
     var host by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var sending by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     val login = remember(provider) {
-        SourceLogin(provider, WebView(context), onPage = { host = it }, onLoading = { loading = it })
+        SourceLogin(provider, WebView(context), onPage = { host = it }, onLoading = { loading = it }, onFailed = { failed = true }, onCrashed = onClose)
     }
     DisposableEffect(login) {
         login.start()
@@ -181,6 +187,15 @@ fun SourceLoginScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
+            if (failed) {
+                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Die Seite ließ sich nicht laden.", Modifier.weight(1f))
+                    TextButton(onClick = {
+                        failed = false
+                        login.start()
+                    }) { Text("Erneut laden") }
+                }
+            }
             AndroidView(factory = { login.view }, modifier = Modifier.fillMaxSize())
         }
     }
@@ -193,6 +208,8 @@ private class SourceLogin(
     val view: WebView,
     private val onPage: (String) -> Unit,
     private val onLoading: (Boolean) -> Unit,
+    private val onFailed: () -> Unit,
+    private val onCrashed: () -> Unit,
 ) {
     /** Kopfzeile der letzten Anfrage an die Fansly-API; kommt aus einem Hintergrund-Thread. */
     @Volatile
@@ -216,6 +233,16 @@ private class SourceLogin(
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) = onLoading(true)
 
             override fun onPageFinished(view: WebView, url: String) = onLoading(false)
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) onFailed()
+            }
+
+            /** Ohne Behandlung risse eine abgestürzte Seite die ganze App mit. */
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                onCrashed()
+                return true
+            }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 onPage(Uri.parse(url).host.orEmpty())

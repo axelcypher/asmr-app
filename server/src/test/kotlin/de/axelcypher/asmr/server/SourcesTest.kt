@@ -218,6 +218,26 @@ class SourcesTest {
     }
 
     @Test
+    fun `archive, fehlende alte anhaenge und links stehen im hinweis`() = runBlocking {
+        sources.connect(patreon, "abc")
+        val old = page("""{"data":{"type":"post","relationships":{"attachments":{"data":[{"id":"1"},{"id":"2"},{"id":"3"}]}}},"included":[
+            {"type":"attachment","id":"1","attributes":{"name":"Teil1.m4a","url":"https://x/file?h=1&i=1"}},
+            {"type":"attachment","id":"2","attributes":{"name":"Teil2.mp3","url":"https://x/file?h=1&i=2"}},
+            {"type":"attachment","id":"3","attributes":{"name":"Full Set.zip","url":"https://x/file?h=1&i=3"}}]}""")
+        val part = listOf(tone("001.m4a"), json("001.m4a.json", """{"type":"attachment","filename":"Teil1","file":{"url":"https://x/file?h=1&i=1"}}"""))
+        val post = json("post.json", """{"id":5,"title":"Rain"}""")
+        val result = fake((listOf(post, old) + part).joinToString("\n")).download("https://www.patreon.com/posts/5", work())
+        assertEquals("1 Clip ließ sich nicht laden, bitte noch einmal importieren. Ein Archiv (z.B. ZIP) im Beitrag entpackt der Server nicht", result.note)
+
+        val vague = fake((listOf(post) + part + "echo '[patreon][info] Writing x'; exit 4").joinToString("\n")).download("https://www.patreon.com/posts/5", work())
+        assertEquals("Vielleicht unvollständig: Ein Teil des Beitrags war nicht abrufbar", vague.note)
+
+        // Der Link auf einen Shop ist kein Ersatz für die gescheiterte Datei.
+        val shop = json("post.json", """{"id":5,"title":"Rain","embed":{"url":"https://shop.example/x"}}""")
+        assertTrue("404" in failure("https://www.patreon.com/posts/5", "$shop\necho \"[downloader.http][error] '404 Not Found' for 'https://x'\"; echo '[download][error] Failed to download 001.mp4'; exit 4"))
+    }
+
+    @Test
     fun `oeffentlicher beitrag bestaetigt keine patreon sitzung`() = runBlocking {
         state = SessionState.Unknown
         sources.connect(patreon, "abc")

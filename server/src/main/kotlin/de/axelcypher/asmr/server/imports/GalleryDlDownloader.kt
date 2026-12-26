@@ -89,7 +89,9 @@ class GalleryDlDownloader(
         val inventory = PostInventory.read(provider, pages)
         val found = withContext(Dispatchers.IO) { collect(post, meta, dir, inventory) }
         val clips = found.clips.toMutableList()
-        var failed = inventory.missingAttachments + FAILED_FILE.findAll(result.output).count { !isImage(it.groupValues[1]) }
+        val broken = FAILED_FILE.findAll(result.output).count { !isImage(it.groupValues[1]) }
+        // Ein alter Anhang kann in beiden Zahlen stecken, deshalb die größere statt der Summe.
+        var failed = inventory.missingAttachments + maxOf(broken, inventory.oldAttachments.count { it.url !in found.loaded && it.name !in found.loaded })
         if (provider == SourceProvider.FANSLY) {
             // gallery-dl übergeht Medien ohne Bildmaße wie reine Tonspuren; ihre Adresse steht in der Antwort.
             val rest = inventory.media.filter { it.accessible && it.id !in found.mediaIds }
@@ -99,8 +101,8 @@ class GalleryDlDownloader(
                 if (clip == null) failed++ else clips += clip.copy(info = postInfo(post, meta).copy(id = "${post.id}-${media.id}", durationSeconds = clip.info.durationSeconds))
             }
         }
-        val embed = embedUrl(meta, only = clips.isEmpty())
-        var embedFailed = false
+        val embed = embedUrl(meta, only = clips.isEmpty() && failed == 0)
+        var embedError: String? = null
         if (embed != null) {
             val dirForEmbed = targetDir.resolve("embed").createDirectories()
             try {
@@ -110,8 +112,7 @@ class GalleryDlDownloader(
                     info = postInfo(post, meta).copy(extractor = clip.info.extractor, id = clip.info.id, durationSeconds = clip.info.durationSeconds),
                 )
             } catch (e: DownloadException) {
-                if (clips.isEmpty()) throw e
-                embedFailed = true
+                embedError = "Das eingebettete Video ließ sich nicht laden: ${e.message}"
             }
         }
 
@@ -120,7 +121,8 @@ class GalleryDlDownloader(
             throw DownloadException(
                 when {
                     locked > 0 -> accessMessage(provider)
-                    reason != null -> reason
+                    embedError != null && failed == 0 -> embedError
+                    reason != null -> httpMessage(provider, reason) ?: reason
                     failed > 0 -> "Die Clips des Beitrags ließen sich nicht laden"
                     found.unreadable > 0 -> "Die Dateien des Beitrags sind defekt oder in einem unbekannten Format"
                     found.silent > 0 -> "Der Beitrag enthält nur Videos ohne Ton"
@@ -139,9 +141,10 @@ class GalleryDlDownloader(
             count(locked, "1 Clip fehlt", "$locked Clips fehlen")
                 ?.plus(if (expired) ": die Anmeldung ist abgelaufen" else ": für dein Konto nicht freigeschaltet"),
             count(failed, "1 Clip ließ sich nicht laden", "$failed Clips ließen sich nicht laden")?.plus(", bitte noch einmal importieren"),
-            "Das eingebettete Video ließ sich nicht laden".takeIf { embedFailed },
+            "Das eingebettete Video ließ sich nicht laden".takeIf { embedError != null },
             count(found.unreadable, "1 Datei ist", "${found.unreadable} Dateien sind")?.plus(" defekt oder in einem unbekannten Format"),
             count(found.silent, "1 Datei ohne Ton ausgelassen", "${found.silent} Dateien ohne Ton ausgelassen"),
+            "Ein Archiv (z.B. ZIP) im Beitrag entpackt der Server nicht".takeIf { inventory.hasArchive },
             reason?.takeIf { failed == 0 }?.let { "Vielleicht unvollständig: $it" },
         )
         return Downloads(numbered(clips), notes.joinToString(". ").ifEmpty { null })
@@ -188,7 +191,14 @@ class GalleryDlDownloader(
     }
 
     /** [clips] mit Ton; [silent] zählt Dateien ohne hörbaren Ton, [unreadable] solche, die ffmpeg nicht versteht. */
-    private class Found(val clips: List<Download>, val silent: Int, val unreadable: Int, val mediaIds: Set<String>)
+    private class Found(
+        val clips: List<Download>,
+        val silent: Int,
+        val unreadable: Int,
+        val mediaIds: Set<String>,
+        /** Adressen und Namen der geladenen Dateien. */
+        val loaded: Set<String>,
+    )
 
     private fun collect(post: SubscriptionPost, meta: JsonElement, dir: Path, inventory: PostInventory): Found {
         val files = dir.listDirectoryEntries().filter { it.extension !in setOf("json", "part", "ytdl") }.sortedBy { it.name }
@@ -199,6 +209,10 @@ class GalleryDlDownloader(
         val (images, media) = files.partition { (file, info) -> info["type"].text() == "image_large" || isImage(file.name) }
         val postCover = images.firstNotNullOfOrNull { (file, _) -> toJpeg(file, dir.resolve("cover.jpg")) }
         val base = postInfo(post, meta)
+        // Auch der Name zählt: eine Datei, die zugleich Hauptdatei ist, holt gallery-dl nur einmal.
+        val loaded = media.flatMap { (file, info) ->
+            listOfNotNull(info["file"]["url"].text(), info["filename"].text()?.let { "$it.${file.extension}" })
+        }.toSet()
         val mediaIds = mutableSetOf<String>()
         val fileIds = mutableMapOf<String, Int>()
         var silent = 0
@@ -233,7 +247,7 @@ class GalleryDlDownloader(
                 ),
             )
         }
-        return Found(clips, silent, unreadable, mediaIds)
+        return Found(clips, silent, unreadable, mediaIds, loaded)
     }
 
     /** Unterscheidet gleichnamige Clips eines Beitrags. */
@@ -401,8 +415,9 @@ class GalleryDlDownloader(
             // "Failed to download 001.mp4" steht zuletzt, der Grund davor.
             val line = (errors.lastOrNull { !it.startsWith("Failed to download") } ?: errors.lastOrNull())
                 // Übrig bleibt etwa ein Absturz; die Zeilen mit Pfaden sind bloß geladene Dateien.
-                ?: output.lines().map { it.trim() }.lastOrNull { it.isNotEmpty() && !it.startsWith("/") && !it.startsWith("#") }
-                ?: "gallery-dl hat einen Fehler ohne Grund gemeldet"
+                ?: output.lines().map { it.trim() }
+                    .lastOrNull { it.isNotEmpty() && !it.startsWith("/") && !it.startsWith("#") && "][info]" !in it && "][debug]" !in it }
+                ?: "Ein Teil des Beitrags war nicht abrufbar"
             return line.let { if (session != null) it.replace(session, "***") else it }
                 .replace(Regex("\\?[^\\s'\")]+"), "?…").trim().take(500)
         }

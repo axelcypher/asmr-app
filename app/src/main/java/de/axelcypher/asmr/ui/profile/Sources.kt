@@ -59,9 +59,9 @@ fun SourcesSection(
                 if (source.connected) {
                     TextButton(onClick = { toDisconnect = source.provider }, enabled = !busy) { Text("Trennen") }
                 }
-                if (!source.connected || source.expired) {
+                if (!source.connected || source.expired || !source.verified) {
                     TextButton(onClick = { onConnect(source.provider) }, enabled = !busy) {
-                        Text(if (source.expired) "Neu verbinden" else "Verbinden")
+                        Text(if (source.connected) "Neu verbinden" else "Verbinden")
                     }
                 }
             }
@@ -88,7 +88,7 @@ fun SourcesSection(
 internal fun statusText(source: SourceAccountDto): String = when {
     !source.connected -> "Nicht verbunden"
     source.expired -> "Anmeldung abgelaufen"
-    !source.verified -> "Verbunden, aber noch nicht bestätigt"
+    !source.verified -> "Gespeichert, aber noch nicht bestätigt. Das zeigt der erste Import eines Abo-Beitrags"
     else -> "Verbunden" + source.account?.let { " als $it" }.orEmpty() +
         source.connectedAt?.let { " seit ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it))}" }.orEmpty()
 }
