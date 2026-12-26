@@ -41,6 +41,32 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   Benutzer ein. Gesperrte Inhalte sind für andere unsichtbar, Admins sehen alles.
 - **Creator:** Links zu YouTube, Patreon, Fansly & Co. und ein Profilbild (Upload oder vom YouTube-Kanal).
 
+### Quellen für den Import
+
+Der Import nimmt jede http(s)-Adresse an und reicht sie an yt-dlp weiter; eine eigene Liste erlaubter Seiten
+gibt es nicht. Maßgeblich ist die yt-dlp-Version im Image (`YTDLP_VERSION` im `server/Dockerfile`), alle
+Seiten zeigt `yt-dlp --list-extractors` oder die
+[Liste von yt-dlp](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
+
+Der Server meldet sich nirgends an (keine Cookies, keine Zugangsdaten). Es geht also nur, was ohne Login
+abrufbar ist.
+
+| Quelle | Import |
+| --- | --- |
+| YouTube | ja, öffentliche Videos; im Betrieb genutzt. Einzelne Videos scheitern mit `HTTP Error 403` |
+| Patreon | nur öffentliche Beiträge (`patreon.com/posts/…`) mit Audio oder Video. Beiträge nur für Mitglieder gehen nicht, auch nicht mit eigenem Abo |
+| SoundCloud, Soundgasm, Bandcamp, Mixcloud, Audiomack | von yt-dlp unterstützt |
+| Vimeo, Dailymotion, Twitch, TikTok, Bilibili, Niconico, Rumble, Reddit, X, Instagram, Facebook | von yt-dlp unterstützt; manche Inhalte brauchen einen Login und gehen dann nicht |
+| Direkter Link auf eine Audio- oder Videodatei, Seiten mit eingebettetem Player | meistens, über den allgemeinen Extraktor |
+| Spotify, Deezer, Amazon Music und andere Dienste mit Kopierschutz (DRM) | nein |
+| Fansly, OnlyFans | nein, yt-dlp kennt sie nicht |
+
+Pro Adresse entsteht höchstens ein Track. Enthält ein Beitrag mehrere Dateien (bei Patreon üblich) oder zeigt
+die Adresse auf eine Playlist, werden die übrigen nicht importiert, auch wenn der Import als fertig gilt.
+
+Was nicht geht, im Browser herunterladen und die Datei per `POST /api/uploads` hochladen oder in den
+Medienordner legen.
+
 ### Zugang für Agenten (MCP)
 
 `POST /mcp` spricht das Model Context Protocol (Streamable HTTP, zustandslos). Die Tools decken alles ab,
@@ -162,7 +188,7 @@ Resource Sync auf `vm-docker-01`. Dafür braucht das Repo das Secret `GITOPS_DEP
 ## Offene Fragen
 
 - Fortschritt merken: nur für lange Items (etwa > 30 min)?
-- Weitere Importwege (Patreon-Downloads)?
+- Patreon-Beiträge nur für Mitglieder importieren (bräuchte die Cookies eines angemeldeten Kontos)?
 
 ## Entwicklung
 
