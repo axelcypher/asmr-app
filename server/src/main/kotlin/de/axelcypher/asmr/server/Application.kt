@@ -33,6 +33,7 @@ import de.axelcypher.asmr.server.routes.importRoutes
 import de.axelcypher.asmr.server.routes.itemRoutes
 import de.axelcypher.asmr.server.routes.sourceRoutes
 import de.axelcypher.asmr.server.sources.SourceAccounts
+import de.axelcypher.asmr.server.sources.SubscriptionFeed
 import de.axelcypher.asmr.server.routes.homeRoutes
 import de.axelcypher.asmr.server.routes.triggerRoutes
 import de.axelcypher.asmr.server.routes.libraryRoutes
@@ -86,6 +87,7 @@ class Services(
     val creators: CreatorStore,
     val worker: ImportWorker,
     val sources: SourceAccounts,
+    val feed: SubscriptionFeed = SubscriptionFeed(sources, items, imports),
     val sso: SsoService?,
     val scanner: LibraryScanner,
     val avatarFetcher: AvatarFetcher,

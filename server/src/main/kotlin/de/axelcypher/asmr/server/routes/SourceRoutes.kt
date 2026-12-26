@@ -22,6 +22,13 @@ fun Route.sourceRoutes(services: Services) = route("/sources") {
         call.respond(services.sources.list())
     }
 
+    /** Beiträge der abonnierten Creator mit Audio oder Video, bei jedem Aufruf frisch von der Seite. */
+    get("/{provider}/posts") {
+        call.requireAdmin()
+        val query = call.request.queryParameters
+        call.respond(services.feed.page(call.provider(), query["creator"]?.ifBlank { null }, query["cursor"]?.ifBlank { null }))
+    }
+
     put("/{provider}") {
         call.requireAdmin()
         call.respond(services.sources.connect(call.provider(), call.receive<ConnectSourceRequest>().session))

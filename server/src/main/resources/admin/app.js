@@ -212,6 +212,7 @@ const PAGES = [
   ['curated', 'Kuratiert', (el) => renderCurated(el)],
   ['users', 'Benutzer', renderUsers],
   ['imports', 'Importe', renderImports],
+  ['abos', 'Abos', renderFeed],
 ];
 
 const main = h('main');
@@ -1069,6 +1070,240 @@ async function renderImports(el) {
   if (jobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) {
     setTimeout(() => { if (location.hash.startsWith('#/imports')) renderImports(el); }, 3000);
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Abos: neue Beiträge der abonnierten Creator, direkt von der Seite
+
+/** Was die Seite geladen hat; bleibt beim Wechsel zu einer anderen Seite stehen, bis man neu lädt. */
+let feed = null;
+
+const feedKey = (post) => `${post.provider}:${post.id}`;
+const isImporting = (post) => post.importStatus === 'QUEUED' || post.importStatus === 'RUNNING';
+const isSelectable = (post) => !post.locked && !post.itemId && !isImporting(post);
+
+/** Lädt die nächste Seite von [source] nach. */
+async function loadFeed(source) {
+  const params = new URLSearchParams();
+  if (source.creator) params.set('creator', source.creator.id);
+  if (source.cursor) params.set('cursor', source.cursor);
+  source.error = null;
+  try {
+    const page = await api(`/sources/${source.provider}/posts?${params}`);
+    const known = new Set(source.posts.map((p) => p.id));
+    source.posts.push(...page.posts.filter((p) => !known.has(p.id)));
+    source.hidden += page.hidden;
+    source.cursor = page.nextCursor || null;
+    source.done = !source.cursor;
+    source.reachesTo = page.reachesTo ?? (source.reachesTo === Infinity ? -Infinity : source.reachesTo);
+    source.error = page.problem || null;
+  } catch (e) {
+    source.error = e.message;
+  }
+}
+
+const newSource = (provider, creator = null) => ({ provider, creator, posts: [], cursor: null, hidden: 0, reachesTo: Infinity, done: false, error: null });
+
+/** Bei zwei Seiten reicht die Liste nur so weit zurück, wie beide geladen sind; sonst fehlten dazwischen Beiträge. */
+function visibleFeed(sources) {
+  // Nur zwischen mehreren Quellen kann etwas dazwischen fehlen; Wände eines Creators beginnen jeweils wieder vorn.
+  const limit = sources.length < 2 ? -Infinity : Math.max(-Infinity, ...sources.filter((s) => !s.done && !s.error).map((s) => s.reachesTo));
+  return sources.flatMap((s) => s.posts).filter((p) => !p.publishedAt || p.publishedAt >= limit)
+    .sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0));
+}
+
+function feedDate(time) {
+  if (!time) return '';
+  const date = new Date(time);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / 86400000);
+  if (days === 0) return 'heute';
+  if (days === 1) return 'gestern';
+  return date.toLocaleDateString('de-DE', { day: 'numeric', month: 'short', year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+}
+
+/** Bilder kommen direkt von Patreon oder Fansly; die Seite soll nicht erfahren, von wo sie aufgerufen werden. */
+const feedImage = (cls, url, name = '') => {
+  const box = h('div', { class: cls }, name.slice(0, 1).toUpperCase());
+  if (url) box.append(h('img', { src: url, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onerror: (e) => e.target.remove() }));
+  return box;
+};
+
+async function renderFeed(el, reload = false) {
+  if (feed && !reload) return drawFeed(el);
+  const accounts = await api('/sources');
+  const connected = accounts.filter((a) => a.connected);
+  if (!connected.length) {
+    feed = null;
+    return clear(el, h('h1', {}, 'Abos'),
+      h('p', { class: 'muted' }, 'Hier erscheinen neue Beiträge deiner Creator, sobald Patreon oder Fansly verbunden ist. Das geht in der App unter Profil.'));
+  }
+  feed = { home: connected.map((a) => newSource(a.provider)), creator: null, selected: new Set(), busy: true, loadedAt: Date.now() };
+  const current = feed;
+  drawFeed(el);
+  await Promise.all(current.home.map(loadFeed));
+  current.busy = false;
+  drawFeed(el);
+}
+
+function drawFeed(el) {
+  // Antworten, die nach einem Seitenwechsel eintreffen, dürfen die neue Seite nicht überschreiben.
+  if (!location.hash.startsWith('#/abos') || !el.isConnected) return;
+  const current = feed;
+  const sources = feed.creator ? [feed.creator] : feed.home;
+  const posts = visibleFeed(sources);
+  const redraw = () => { if (feed === current) drawFeed(el); };
+
+  const load = async (list) => {
+    feed.busy = true;
+    drawFeed(el);
+    await Promise.all(list.map(loadFeed));
+    current.busy = false;
+    redraw();
+  };
+  const older = async () => {
+    const before = posts.length;
+    // Immer die Seite nachladen, an der die Liste gerade endet, bis merklich etwas dazukommt.
+    for (let round = 0; round < 4 && visibleFeed(sources).length < before + 10; round++) {
+      const open = sources.filter((s) => !s.done && !s.error);
+      if (!open.length) break;
+      const limit = Math.max(...open.map((s) => s.reachesTo));
+      await load(open.filter((s) => s.reachesTo >= limit));
+    }
+  };
+  const openCreator = (provider, creator) => {
+    const same = feed.creator?.provider === provider && feed.creator.creator.id === creator.id;
+    feed.creator = same ? null : newSource(provider, creator);
+    if (same) drawFeed(el); else load([feed.creator]);
+  };
+  const start = async (list) => {
+    feed.busy = true;
+    drawFeed(el);
+    let failed = null;
+    let started = 0;
+    for (const post of list) {
+      try {
+        const job = await api('/imports', { method: 'POST', body: { url: post.url } });
+        applyJob(current, job);
+        current.selected.delete(feedKey(post));
+        started++;
+      } catch (e) { failed = e.message; }
+    }
+    current.busy = false;
+    toast(failed ? `${list.length > 1 ? `${started} von ${list.length} gestartet. ` : ''}${failed}` : list.length === 1 ? 'Import gestartet' : `${started} Importe gestartet`, !!failed);
+    redraw();
+    watchFeed(el, current);
+  };
+
+  const creators = new Map();
+  for (const post of feed.home.flatMap((s) => s.posts)) {
+    if (!post.creatorId) continue;
+    const key = `${post.provider}:${post.creatorId}`;
+    if (!creators.has(key)) creators.set(key, { provider: post.provider, id: post.creatorId, name: post.creator || 'Unbekannt', image: post.creatorImageUrl, fresh: 0 });
+    if (isSelectable(post)) creators.get(key).fresh++;
+  }
+  const chosen = posts.filter((p) => feed.selected.has(feedKey(p)) && isSelectable(p));
+  const selectable = posts.filter(isSelectable);
+  const hidden = sources.reduce((sum, s) => sum + s.hidden, 0);
+  const several = feed.home.length > 1;
+  const refresh = async () => {
+    // Der alte Stand bleibt stehen, bis der Server antwortet.
+    feed.busy = true;
+    drawFeed(el);
+    if (await run(async () => { await renderFeed(el, true); return true; }) === undefined) { current.busy = false; redraw(); }
+  };
+  const errors = sources.filter((s) => s.error).map((s) => h('div', { class: 'row feed-error' },
+    h('span', { class: 'grow' }, s.error), h('button', { disabled: feed.busy, onclick: () => load([s]) }, 'Noch einmal')));
+  const more = sources.some((s) => !s.done && !s.error);
+  const focused = el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const scrolled = el.querySelector('.feed-creators')?.scrollLeft || 0;
+
+  clear(el,
+    h('div', { class: 'row feed-head' }, h('h1', { class: 'grow' }, 'Abos'),
+      h('span', { class: 'muted small' }, `Stand ${new Date(feed.loadedAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`),
+      h('button', { disabled: feed.busy, onclick: refresh }, 'Aktualisieren')),
+    creators.size > 0 && h('div', { class: 'feed-creators' }, [...creators.values()].map((c) => h('button', {
+      class: feed.creator?.provider === c.provider && feed.creator.creator.id === c.id ? 'active' : '',
+      disabled: feed.busy, title: several ? `${c.name} bei ${SOURCES[c.provider].name}` : c.name, onclick: () => openCreator(c.provider, c),
+    }, feedImage('feed-avatar', c.image, c.name), h('span', { class: 'name' }, c.name),
+    h('span', { class: 'muted small' }, c.fresh ? `${c.fresh} offen` : 'alles da')))),
+    feed.creator && h('div', { class: 'row feed-filter' }, h('span', { class: 'grow' }, `Alle Beiträge von ${feed.creator.creator.name}`),
+      h('button', { disabled: feed.busy, onclick: () => { feed.creator = null; drawFeed(el); } }, 'Alle Creator')),
+    h('div', { class: 'feed-list' }, posts.map((post) => feedRow(post, several, feed.busy, start, redraw))),
+    // Unter der Liste, dort wo beim Nachladen etwas fehlt.
+    errors,
+    !posts.length && !feed.busy && !sources.some((s) => s.error) && h('p', { class: 'muted' }, 'Keine Beiträge mit Audio oder Video gefunden.'),
+    feed.busy && h('p', { class: 'muted' }, 'Lädt …'),
+    !feed.busy && h('div', { class: 'row feed-foot' },
+      more && h('button', { onclick: older }, 'Ältere laden'),
+      more && !feed.creator && h('span', { class: 'muted small' }, 'Creator ohne neuere Beiträge erscheinen erst beim Nachladen.'),
+      hidden > 0 && h('span', { class: 'muted small' }, hidden === 1 ? '1 Beitrag ohne Audio oder Video ausgeblendet' : `${hidden} Beiträge ohne Audio oder Video ausgeblendet`)),
+    selectable.length > 0 && h('div', { class: 'feed-bar' },
+      h('label', { class: 'check grow' }, h('input', {
+        type: 'checkbox', 'data-key': 'all', checked: chosen.length === selectable.length, disabled: feed.busy,
+        onchange: (e) => { selectable.forEach((p) => e.target.checked ? feed.selected.add(feedKey(p)) : feed.selected.delete(feedKey(p))); redraw(); },
+      }), chosen.length ? `${chosen.length} ausgewählt` : selectable.length === 1 ? 'Auswählen, was noch nicht importiert ist' : `Alle ${selectable.length} nicht importierten auswählen`),
+      h('button', { class: 'primary', disabled: !chosen.length || feed.busy, onclick: () => start(chosen) }, 'Auswahl importieren')),
+  );
+  if (focused) el.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
+  if (scrolled) el.querySelector('.feed-creators').scrollLeft = scrolled;
+  if (posts.some(isImporting)) watchFeed(el, current);
+}
+
+function feedRow(post, several, busy, start, redraw) {
+  const key = feedKey(post);
+  const clips = post.clips > 1 ? `${post.clips} Clips` : null;
+  const meta = [post.creator, several && SOURCES[post.provider].name, feedDate(post.publishedAt), clips, formatDuration(post.durationSeconds)].filter(Boolean).join(' · ');
+  const partly = !post.locked && post.lockedClips > 0 && `${post.lockedClips} davon nicht freigeschaltet`;
+  const failed = post.importStatus === 'FAILED' && !post.itemId;
+  const note = post.locked ? null : failed ? post.importNote || 'Import fehlgeschlagen' : post.itemId && post.importNote;
+  const action = isImporting(post) ? h('span', { class: 'muted' }, post.importStatus === 'QUEUED' ? 'Wartet' : 'Lädt …')
+    // Ein Hinweis heißt meist, dass etwas fehlt; ein zweiter Import holt nur das nach.
+    : post.itemId ? [h('div', { class: 'done' }, 'Importiert'), post.importNote && h('button', { class: 'link', disabled: busy, onclick: () => start([post]) }, 'Noch einmal')]
+      : post.locked ? h('span', { class: 'muted' }, 'Gesperrt')
+        : h('button', { disabled: busy, onclick: () => start([post]) }, failed ? 'Noch einmal' : 'Importieren');
+  return h('div', { class: `feed-row${post.locked ? ' locked' : ''}` },
+    h('input', {
+      type: 'checkbox', 'data-key': key, 'aria-label': `${post.title} auswählen`, checked: feed.selected.has(key) && isSelectable(post), disabled: busy || !isSelectable(post),
+      onchange: (e) => { e.target.checked ? feed.selected.add(key) : feed.selected.delete(key); redraw(); },
+    }),
+    feedImage('feed-thumb', post.imageUrl),
+    h('div', { class: 'feed-text' },
+      h('a', { class: 'title', href: post.url, target: '_blank', rel: 'noreferrer' }, post.title),
+      h('div', { class: 'muted small' }, meta),
+      partly && h('div', { class: 'muted small' }, partly),
+      note && h('div', { class: `small${failed ? ' failed' : ' muted'}` }, note)),
+    h('div', { class: 'feed-action small' }, action));
+}
+
+/** Derselbe Beitrag kann in der Übersicht und beim Creator geladen sein. */
+function feedPosts(current) {
+  return [...current.home, current.creator].filter(Boolean).flatMap((s) => s.posts);
+}
+
+function applyJob(current, job) {
+  for (const post of feedPosts(current).filter((p) => p.url === job.url)) {
+    Object.assign(post, { importId: job.id, importStatus: job.status, importNote: job.error, itemId: job.status === 'DONE' ? job.itemId : post.itemId });
+  }
+}
+
+let feedTimer;
+/** Fragt nur den eigenen Server nach laufenden Importen, nicht Patreon oder Fansly. */
+function watchFeed(el, current) {
+  clearTimeout(feedTimer);
+  feedTimer = setTimeout(async () => {
+    if (feed !== current || !location.hash.startsWith('#/abos')) return;
+    const running = feedPosts(current).filter(isImporting);
+    if (!running.length) return;
+    const jobs = await api('/imports').catch(() => []);
+    let changed = false;
+    for (const post of running) {
+      // Die Liste reicht nur 50 Importe zurück.
+      const job = jobs.find((j) => j.id === post.importId) || await api(`/imports/${post.importId}`).catch(() => null);
+      if (job && job.status !== post.importStatus) { applyJob(current, job); changed = true; }
+    }
+    if (changed && !current.busy) drawFeed(el);
+    watchFeed(el, current);
+  }, 3000);
 }
 
 boot();

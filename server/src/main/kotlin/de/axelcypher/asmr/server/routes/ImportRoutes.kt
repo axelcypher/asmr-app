@@ -5,6 +5,7 @@ import de.axelcypher.asmr.server.ApiException
 import de.axelcypher.asmr.server.Services
 import de.axelcypher.asmr.server.currentUser
 import de.axelcypher.asmr.server.longParameter
+import de.axelcypher.asmr.server.sources.SubscriptionPost
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
@@ -33,7 +34,8 @@ fun Route.importRoutes(services: Services) = route("/imports") {
             throw ApiException(HttpStatusCode.BadRequest, "Bitte eine http(s)-URL angeben")
         }
         services.sources.refusal(url, call.currentUser().isAdmin)?.let { throw ApiException(HttpStatusCode.Forbidden, it) }
-        val job = services.imports.create(url, call.currentUser().id)
+        // Einheitliche Adresse, damit die Übersicht der Abos den Auftrag zu ihrem Beitrag findet.
+        val job = services.imports.create(SubscriptionPost.parse(url)?.url ?: url, call.currentUser().id)
         services.worker.enqueue(job.id)
         call.respond(HttpStatusCode.Accepted, job)
     }

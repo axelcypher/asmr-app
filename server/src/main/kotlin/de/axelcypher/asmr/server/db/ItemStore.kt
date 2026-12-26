@@ -97,6 +97,14 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
     suspend fun audioPathsById(): List<Pair<Long, String>> =
         db.tx { query("SELECT id, audio_path FROM items") { it.getLong(1) to it.getString(2) } }
 
+    /** Zu jeder Adresse in [urls] der erste Track daraus. */
+    suspend fun idsBySourceUrl(urls: List<String>): Map<String, Long> = if (urls.isEmpty()) emptyMap() else db.tx {
+        query(
+            "SELECT source_url, MIN(id) FROM items WHERE source_url IN (${urls.joinToString(",") { "?" }}) GROUP BY source_url",
+            *urls.toTypedArray(),
+        ) { it.getString(1) to it.getLong(2) }.toMap()
+    }
+
     suspend fun idBySourceKey(sourceKey: String): Long? =
         db.tx { queryOne("SELECT id FROM items WHERE source_key = ?", sourceKey) { it.getLong(1) } }
 
