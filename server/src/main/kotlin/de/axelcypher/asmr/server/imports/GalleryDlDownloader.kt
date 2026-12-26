@@ -185,7 +185,7 @@ class GalleryDlDownloader(
     private class Found(val clips: List<Download>, val silent: Int, val mediaIds: Set<String>)
 
     private fun collect(post: SubscriptionPost, meta: JsonElement, dir: Path, inventory: PostInventory): Found {
-        val files = dir.listDirectoryEntries().filter { it.extension != "json" && it.extension != "part" }.sortedBy { it.name }
+        val files = dir.listDirectoryEntries().filter { it.extension !in setOf("json", "part", "ytdl") }.sortedBy { it.name }
             .map { file ->
                 val info = dir.resolve("${file.name}.json").takeIf { it.exists() }?.let { ApiJson.parseToJsonElement(it.readText()) }
                 file to (info ?: JsonObject(emptyMap()))
