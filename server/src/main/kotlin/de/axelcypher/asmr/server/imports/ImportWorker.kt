@@ -77,7 +77,7 @@ class ImportWorker(
         val cover = download.cover?.let { move(it, folder.resolve("$baseName.jpg")) }
 
         val levels = TriggerTags.detect(info.title, info.description, info.tags)
-        Sidecars.write(audio, SidecarMetadata(info.title, info.uploader, levels.takeIf { it.isNotEmpty() }, info.webpageUrl))
+        Sidecars.write(audio, SidecarMetadata(info.title, info.uploader, levels.takeIf { it.isNotEmpty() }, info.webpageUrl, description = info.description))
         items.add(
             NewItem(
                 title = info.title,

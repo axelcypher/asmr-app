@@ -393,6 +393,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
     const viaFolder = c.detail.folders.some((f) => item.folder === f || item.folder.startsWith(`${f}/`));
     return { c, box, label: h('label', { class: 'check' }, box, c.name, viaFolder && h('span', { class: 'muted small' }, '(über Ordner)')) };
   });
+  const description = h('textarea', { placeholder: 'Was kommt in dem Track vor?' }, item.description || '');
   const levels = { ...item.levels };
   const matrix = levelMatrix(levels);
 
@@ -400,6 +401,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
     const patch = {};
     if (title.value.trim() !== item.title) patch.title = title.value.trim();
     if (creator.value.trim() !== (item.creator || '')) patch.creator = creator.value.trim();
+    if (description.value.trim() !== (item.description || '').trim()) patch.description = description.value.trim();
     const cleaned = Object.fromEntries(Object.entries(levels).filter(([, l]) => l > 0));
     if (JSON.stringify(cleaned) !== JSON.stringify(item.levels)) patch.levels = cleaned;
     if (folder.value !== item.folder) patch.folder = folder.value;
@@ -415,6 +417,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
     h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio` }),
     h('label', { class: 'muted small' }, 'Titel'), title,
     h('label', { class: 'muted small' }, 'ASMRtist'), creator,
+    h('label', { class: 'muted small' }, 'Beschreibung'), description,
     h('label', { class: 'muted small' }, 'Ordner (verschiebt die Datei auf dem NAS)'), folder,
     categoryGroups(categoryBoxes),
     h('h3', {}, 'Trigger-Matrix'), matrix,

@@ -1,5 +1,6 @@
 package de.axelcypher.asmr.server.library
 
+import de.axelcypher.asmr.api.UploadRequest
 import de.axelcypher.asmr.server.auth.sha256Hex
 import de.axelcypher.asmr.server.db.FolderPathOwner
 import de.axelcypher.asmr.server.db.ItemRecord
@@ -7,10 +8,12 @@ import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.NewItem
 import de.axelcypher.asmr.server.db.folderOf
 import de.axelcypher.asmr.server.db.normalizeLevels
+import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.imports.TriggerTags
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -205,6 +208,58 @@ class LibraryScanner(
         items.delete(id)
     }
 
+    /**
+     * Nimmt eine hochgeladene Datei ([source], außerhalb des Medienordners) in die Bibliothek auf und
+     * liefert die ID des Tracks. Überschreibt nie eine vorhandene Datei.
+     */
+    suspend fun addUpload(source: Path, request: UploadRequest): Long {
+        val extension = request.fileName.substringAfterLast('.', "").lowercase()
+        if (extension !in MEDIA_EXTENSIONS) {
+            throw LibraryException("Dateityp nicht unterstützt; möglich sind ${MEDIA_EXTENSIONS.sorted().joinToString()}")
+        }
+        val folder = request.folder ?: visibleName(request.creator?.takeIf { it.isNotBlank() } ?: "Uploads")
+        val targetDir = resolveFolder(folder)
+        val baseName = visibleName(request.fileName.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.'))
+        withContext(Dispatchers.IO) { probe.probe(source) }?.durationSeconds
+            ?: throw LibraryException("Keine lesbare Audio- oder Videodatei")
+        return libraryLock.withLock {
+            val target = targetDir.resolve("$baseName.$extension")
+            withContext(Dispatchers.IO) {
+                targetDir.createDirectories()
+                // Die Metadaten-Datei teilen sich Dateien gleichen Namens mit anderer Endung.
+                if (target.exists() || Sidecars.pathFor(target).exists()) {
+                    throw LibraryException("Im Zielordner gibt es schon ${target.fileName}")
+                }
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    Files.move(source, target)
+                    Sidecars.write(
+                        target,
+                        SidecarMetadata(
+                            title = request.title?.trim()?.ifEmpty { null },
+                            creator = request.creator?.trim()?.ifEmpty { null },
+                            levels = request.levels?.let(::normalizeLevels),
+                            sourceUrl = request.sourceUrl,
+                            description = request.description?.ifBlank { null },
+                        ),
+                    )
+                }
+                items.add(describe(target, relativePath(target)))
+            } catch (e: Throwable) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    Files.deleteIfExists(target)
+                    Files.deleteIfExists(Sidecars.pathFor(target))
+                }
+                throw e
+            }
+        }
+    }
+
+    /** Datei- oder Ordnername ohne Sonderzeichen, den der Scan nicht als versteckt übergeht. */
+    private fun visibleName(name: String): String =
+        ImportWorker.safeName(name).let { if (isIgnored(it)) "_$it" else it }
+
     /** Legt einen (auch verschachtelten) Ordner an. */
     suspend fun createFolder(folder: String) {
         val dir = resolveFolder(folder)
@@ -264,8 +319,9 @@ class LibraryScanner(
                 val title = sidecar.title?.takeIf { it != record.title }
                 val creator = sidecar.creator?.takeIf { it != record.creator }
                 val levels = sidecar.levels?.let(::normalizeLevels)?.takeIf { it != record.levels }
-                if (title != null || creator != null || levels != null) {
-                    items.updateMetadata(record.id, title, creator, levels)
+                val description = sidecar.description?.takeIf { it != record.description }
+                if (title != null || creator != null || levels != null || description != null) {
+                    items.updateMetadata(record.id, title, creator, levels, description)
                     changed = true
                 }
                 val ambient = sidecar.ambient ?: false
@@ -301,7 +357,7 @@ class LibraryScanner(
             durationSeconds = info?.durationSeconds,
             audioPath = relative,
             coverPath = withContext(Dispatchers.IO) { findCover(file) },
-            description = info?.comment,
+            description = sidecar?.description ?: info?.comment,
             sourceUrl = sidecar?.sourceUrl,
             ambient = sidecar?.ambient ?: false,
             sourceKey = null,
@@ -330,7 +386,7 @@ class LibraryScanner(
     private fun relativePath(file: Path) = file.relativeTo(mediaDir).toString().replace('\\', '/')
 
     private fun ItemRecord.toSidecar() =
-        SidecarMetadata(title, creator, levels.takeIf { it.isNotEmpty() }, sourceUrl, ambient.takeIf { it })
+        SidecarMetadata(title, creator, levels.takeIf { it.isNotEmpty() }, sourceUrl, ambient.takeIf { it }, description)
 
     companion object {
         /** Cover, die im Datenordner statt auf dem NAS liegen (erzeugte Video-Vorschauen). */

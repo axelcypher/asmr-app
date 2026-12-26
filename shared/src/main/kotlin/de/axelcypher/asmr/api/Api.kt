@@ -71,6 +71,8 @@ data class ItemDto(
     val levels: Map<String, Int> = emptyMap(),
     /** Als Ambiente markiert (direkt oder über den Ordner). */
     val isAmbient: Boolean = false,
+    /** Beschreibung des Inhalts; nur beim Abruf eines einzelnen Tracks gefüllt, nicht in Listen. */
+    val description: String? = null,
 )
 
 @Serializable
@@ -87,6 +89,8 @@ data class UpdateItemRequest(
     /** Ersetzt die komplette Matrix; Stärke 0 entfernt einen Trigger. */
     val levels: Map<String, Int>? = null,
     val folder: String? = null,
+    /** Leer entfernt die Beschreibung. */
+    val description: String? = null,
 )
 
 @Serializable
@@ -110,6 +114,32 @@ data class ImportJobDto(
     val createdAt: Long,
     val updatedAt: Long,
 )
+
+// --- Upload und Links (Agenten) -----------------------------------------------------------------
+
+/** Angaben zu einem hochgeladenen Clip; ohne [folder] landet er im Ordner des Creators bzw. "Uploads". */
+@Serializable
+data class UploadRequest(
+    val fileName: String,
+    val title: String? = null,
+    val creator: String? = null,
+    val folder: String? = null,
+    val description: String? = null,
+    val sourceUrl: String? = null,
+    val levels: Map<String, Int>? = null,
+)
+
+/** Zeitlich begrenzter Link, der ohne Anmeldung funktioniert. */
+@Serializable
+data class LinkDto(val url: String, val expiresAt: Long)
+
+/** Zwischenstand eines Uploads in Teilen: so viele Bytes sind angekommen. */
+@Serializable
+data class UploadProgressDto(val receivedBytes: Long)
+
+/** Link auf den Track; mit [startSeconds] oder [durationSeconds] auf einen MP3-Ausschnitt statt auf die Originaldatei. */
+@Serializable
+data class MediaLinkRequest(val startSeconds: Double? = null, val durationSeconds: Double? = null)
 
 // --- Fehler -------------------------------------------------------------------------------------
 

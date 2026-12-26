@@ -3,7 +3,7 @@ package de.axelcypher.asmr.server
 import java.io.File
 
 /** Secrets that may come from a file via `<NAME>_FILE` (Docker/Kubernetes secrets under /run/secrets). */
-val SECRET_VARIABLES = listOf("ASMR_OIDC_CLIENT_SECRET")
+val SECRET_VARIABLES = listOf("ASMR_OIDC_CLIENT_SECRET", "ASMR_AGENT_API_KEY")
 
 /**
  * Returns a copy of [env] in which every name of [names] whose own value is unset or blank takes the

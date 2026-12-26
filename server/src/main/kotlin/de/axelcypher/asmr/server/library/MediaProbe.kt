@@ -23,11 +23,17 @@ interface MediaProbe {
     fun thumbnail(file: Path, target: Path): Boolean
 }
 
+/**
+ * Nur echte Mediencontainer: eine als .mp3 getarnte Playlist (HLS, concat) könnte ffmpeg sonst andere
+ * Dateien des Servers oder Adressen im Netz öffnen lassen.
+ */
+internal const val MEDIA_FORMATS = "mp3,aac,ogg,flac,wav,w64,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm"
+
 /** ffprobe/ffmpeg aus dem Container-Image. */
 class FfmpegProbe : MediaProbe {
 
     override fun probe(file: Path): MediaInfo? {
-        val output = run("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", file.toString())
+        val output = run("ffprobe", "-v", "quiet", "-format_whitelist", MEDIA_FORMATS, "-print_format", "json", "-show_format", file.toString())
             ?: return null
         val format = ApiJson.parseToJsonElement(output).let { it as? JsonObject }?.get("format") as? JsonObject
             ?: return null
@@ -45,12 +51,12 @@ class FfmpegProbe : MediaProbe {
     override fun thumbnail(file: Path, target: Path): Boolean {
         target.parent.createDirectories()
         run(
-            "ffmpeg", "-v", "quiet", "-y", "-ss", "30", "-i", file.toString(),
+            "ffmpeg", "-v", "quiet", "-y", "-ss", "30", "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
             "-frames:v", "1", "-vf", "scale=480:-2", target.toString(),
         )
         if (target.exists()) return true
         // Kürzer als 30 s: erstes Bild nehmen.
-        run("ffmpeg", "-v", "quiet", "-y", "-i", file.toString(), "-frames:v", "1", "-vf", "scale=480:-2", target.toString())
+        run("ffmpeg", "-v", "quiet", "-y", "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), "-frames:v", "1", "-vf", "scale=480:-2", target.toString())
         return target.exists()
     }
 

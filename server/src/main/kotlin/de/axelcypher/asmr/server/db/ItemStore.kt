@@ -35,6 +35,7 @@ data class ItemRecord(
     val levels: Map<String, Int>,
     val sourceUrl: String?,
     val ambient: Boolean = false,
+    val description: String? = null,
 )
 
 /**
@@ -57,6 +58,8 @@ data class ItemQuery(
     /** Länge in Sekunden (jeweils inklusive). */
     val minDuration: Double? = null,
     val maxDuration: Double? = null,
+    /** Nur Tracks ohne einen einzigen Trigger. */
+    val untaggedOnly: Boolean = false,
     val sort: ItemSort = ItemSort.TITLE,
     val page: Int = 0,
     val pageSize: Int = 60,
@@ -104,8 +107,9 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         val where = mutableListOf("i.id = ?")
         val args = mutableListOf<Any?>(id)
         hiddenClause(viewer, where, args)
-        queryOne("$SELECT_ITEM WHERE ${where.joinToString(" AND ")}", viewer.userId, *args.toTypedArray()) { it.toItem() }
-            ?.withTags(this)
+        queryOne("$SELECT_ITEM WHERE ${where.joinToString(" AND ")}", viewer.userId, *args.toTypedArray()) {
+            it.toItem().copy(description = it.getString("description"))
+        }?.withTags(this)
     }
 
     /** Dateien eines Items, sofern der [viewer] es sehen darf. */
@@ -131,6 +135,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             where += "EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.tag = ?)"
             args += it
         }
+        if (q.untaggedOnly) where += "NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id)"
         if (q.favoritesOnly) where += "f.item_id IS NOT NULL"
         q.category?.let { anyOf(where, args, it.itemIds, it.folders, extra = null) }
         q.ambientFolders?.let { anyOf(where, args, emptySet(), it, extra = "i.is_ambient = 1") }
@@ -175,9 +180,16 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         }.map { it.withTags(this) }
     }
 
-    suspend fun updateMetadata(id: Long, title: String?, creator: String?, levels: Map<String, Int>?) = db.tx {
+    suspend fun updateMetadata(
+        id: Long,
+        title: String?,
+        creator: String?,
+        levels: Map<String, Int>?,
+        description: String? = null,
+    ) = db.tx {
         title?.let { update("UPDATE items SET title = ? WHERE id = ?", it, id) }
         creator?.let { update("UPDATE items SET creator = ? WHERE id = ?", it.ifBlank { null }, id) }
+        description?.let { update("UPDATE items SET description = ? WHERE id = ?", it.ifBlank { null }, id) }
         levels?.let { setLevels(id, it) }
     }
 
@@ -347,6 +359,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         levels = emptyMap(),
         sourceUrl = getString("source_url"),
         ambient = getInt("is_ambient") == 1,
+        description = getString("description"),
     )
 
     private companion object {

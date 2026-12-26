@@ -41,6 +41,7 @@ fun Route.itemRoutes(services: Services) {
                 search = params["q"],
                 tags = params.getAll("tag").orEmpty(),
                 creator = params["creator"],
+                untaggedOnly = params["untagged"] == "true",
                 favoritesOnly = params["favorites"] == "true",
                 category = params["category"]?.toLongOrNull()?.let { services.categories.members(it) },
                 ambientFolders = if (params["ambient"] == "true") services.ambientFolders.list() else null,
@@ -68,8 +69,8 @@ fun Route.itemRoutes(services: Services) {
                 val id = call.longParameter("id")
                 services.items.record(id) ?: notFound()
                 val title = request.title?.trim()?.ifEmpty { null }
-                if (title != null || request.creator != null || request.levels != null) {
-                    services.items.updateMetadata(id, title, request.creator?.trim(), request.levels)
+                if (title != null || request.creator != null || request.levels != null || request.description != null) {
+                    services.items.updateMetadata(id, title, request.creator?.trim(), request.levels, request.description?.trim())
                     services.scanner.saveMetadata(id)
                 }
                 request.folder?.let { services.scanner.move(id, it) }

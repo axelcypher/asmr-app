@@ -3,6 +3,7 @@ package de.axelcypher.asmr.server
 import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.ErrorDto
 import de.axelcypher.asmr.server.auth.SsoService
+import de.axelcypher.asmr.server.auth.constantTimeEquals
 import de.axelcypher.asmr.server.db.AmbientFolderStore
 import de.axelcypher.asmr.server.db.CategoryStore
 import de.axelcypher.asmr.server.db.CreatorStore
@@ -15,7 +16,16 @@ import de.axelcypher.asmr.server.db.UserRecord
 import de.axelcypher.asmr.server.db.UserStore
 import de.axelcypher.asmr.server.imports.AvatarFetcher
 import de.axelcypher.asmr.server.imports.ImportWorker
+import de.axelcypher.asmr.server.library.FfmpegExtractor
+import de.axelcypher.asmr.server.library.LibraryException
 import de.axelcypher.asmr.server.library.LibraryScanner
+import de.axelcypher.asmr.server.library.MediaExtractor
+import de.axelcypher.asmr.server.mcp.ChatFiles
+import de.axelcypher.asmr.server.mcp.HttpChatFiles
+import de.axelcypher.asmr.server.mcp.mcpRoutes
+import de.axelcypher.asmr.server.routes.LinkStore
+import de.axelcypher.asmr.server.routes.agentMediaRoutes
+import de.axelcypher.asmr.server.routes.linkRoutes
 import de.axelcypher.asmr.server.routes.authRoutes
 import de.axelcypher.asmr.server.routes.importRoutes
 import de.axelcypher.asmr.server.routes.itemRoutes
@@ -23,6 +33,7 @@ import de.axelcypher.asmr.server.routes.homeRoutes
 import de.axelcypher.asmr.server.routes.triggerRoutes
 import de.axelcypher.asmr.server.routes.libraryRoutes
 import de.axelcypher.asmr.server.routes.userRoutes
+import io.ktor.client.HttpClient
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
@@ -42,6 +53,7 @@ import io.ktor.server.request.httpMethod
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.autohead.AutoHeadResponse
 import io.ktor.server.plugins.calllogging.CallLogging
+import io.ktor.server.plugins.calllogging.processingTimeMillis
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.partialcontent.PartialContent
 import io.ktor.server.plugins.statuspages.StatusPages
@@ -76,6 +88,17 @@ class Services(
     val coverDir: Path,
     /** Creator-Profilbilder (`@avatars/…`). */
     val avatarDir: Path,
+    /** Schneidet Ton und Bilder für Agenten aus Tracks. */
+    val extractor: MediaExtractor = FfmpegExtractor(),
+    val links: LinkStore = LinkStore(avatarDir.resolveSibling("uploads")),
+    val chatFiles: ChatFiles = HttpChatFiles(),
+    /** Basis der Links für Agenten; null nimmt die Adresse aus der Anfrage. */
+    val publicUrl: String? = null,
+    val maxUploadBytes: Long = DEFAULT_MAX_UPLOAD_BYTES,
+    /** Fester Zugang für Agenten; null heißt abgeschaltet. */
+    val agent: AgentAccess? = null,
+    /** HTTP-Client, der diesen Server selbst erreicht; über ihn rufen die MCP-Tools die API auf. */
+    val selfClient: () -> HttpClient = { error("selfClient fehlt") },
 ) {
     /**
      * Löst einen gespeicherten Pfad auf (relativ zum Medienordner oder mit Präfix für den Datenordner),
@@ -96,6 +119,12 @@ class Services(
     companion object {
         const val AVATAR_PREFIX = "@avatars/"
     }
+}
+
+/** API-Schlüssel für Agenten (z.B. das MCP-Gateway) und das Konto, als das er handelt. */
+class AgentAccess(private val key: String, private val userId: Long, private val users: UserStore) {
+    /** Liest das Konto jedes Mal neu, damit entzogene Rechte sofort gelten. */
+    suspend fun userFor(token: String): UserRecord? = if (constantTimeEquals(token, key)) users.byId(userId) else null
 }
 
 data class UserPrincipal(val user: UserRecord, val token: String)
@@ -123,9 +152,17 @@ fun Application.asmrModule(services: Services) {
     install(CallLogging) {
         level = Level.INFO
         filter { it.request.path() != "/health" }
+        // Der Token in diesen Links ersetzt die Anmeldung und gehört nicht ins Log.
+        format { call ->
+            val path = call.request.path().replace(LINK_TOKEN, "$1***")
+            "${call.response.status() ?: "Unhandled"}: ${call.request.httpMethod.value} - $path in ${call.processingTimeMillis()}ms"
+        }
     }
     install(StatusPages) {
         exception<ApiException> { call, e -> call.respond(e.status, ErrorDto(e.message ?: e.status.description)) }
+        exception<LibraryException> { call, e ->
+            call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Fehlgeschlagen"))
+        }
         exception<BadRequestException> { call, e ->
             call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Ungültige Anfrage"))
         }
@@ -150,7 +187,8 @@ fun Application.asmrModule(services: Services) {
                         ?.let { HttpAuthHeader.Single("Bearer", it) }
             }
             authenticate { credential ->
-                services.users.userForToken(credential.token)?.let { UserPrincipal(it, credential.token) }
+                (services.agent?.userFor(credential.token) ?: services.users.userForToken(credential.token))
+                    ?.let { UserPrincipal(it, credential.token) }
             }
         }
     }
@@ -159,8 +197,10 @@ fun Application.asmrModule(services: Services) {
         get("/health") { call.respondText("ok") }
         // Admin-Weboberfläche (statisch, spricht die API wie die App).
         staticResources("/admin", "admin", index = "index.html")
+        authenticate("api") { mcpRoutes(services) }
         route("/api") {
             authRoutes(services)
+            linkRoutes(services)
             authenticate("api") {
                 userRoutes(services)
                 itemRoutes(services)
@@ -168,10 +208,13 @@ fun Application.asmrModule(services: Services) {
                 homeRoutes(services)
                 triggerRoutes(services)
                 importRoutes(services)
+                agentMediaRoutes(services)
             }
         }
     }
 }
+
+private val LINK_TOKEN = Regex("^(/api/(?:links|uploads)/)(?!link$).+")
 
 /** Session-Cookie der Weboberfläche. */
 const val SESSION_COOKIE = "asmr_session"

@@ -1,0 +1,57 @@
+package de.axelcypher.asmr.server.library
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+/** Ausschnitte für Agenten, die einen Track anhören bzw. ansehen, ohne die ganze Datei zu laden. */
+interface MediaExtractor {
+    /** MP3 in Stereo (ASMR lebt vom Raumklang); null, wenn an der Stelle kein Ton ist. */
+    suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double): ByteArray?
+
+    /** Einzelbild als JPEG; null, wenn die Datei an der Stelle kein Bild hat. */
+    suspend fun frame(file: Path, atSeconds: Double): ByteArray?
+}
+
+class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtractor {
+
+    /** Umkodieren kostet CPU: höchstens zwei Aufrufe gleichzeitig, damit das Streaming flüssig bleibt. */
+    private val slots = Semaphore(2)
+
+    override suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double) = run(
+        "-ss", startSeconds.toString(), "-t", durationSeconds.toString(), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
+        "-map", "0:a:0", "-ac", "2", "-ar", "44100", "-b:a", "96k", "-map_metadata", "-1",
+        // Ohne Kopfdaten bleibt die Ausgabe leer, wenn an der Stelle kein Ton ist.
+        "-id3v2_version", "0", "-write_xing", "0", "-f", "mp3", "pipe:1",
+    )
+
+    override suspend fun frame(file: Path, atSeconds: Double) = run(
+        "-ss", atSeconds.toString(), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
+        "-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
+    )
+
+    private suspend fun run(vararg arguments: String): ByteArray? = slots.withPermit {
+        runInterruptible(Dispatchers.IO) {
+            val process = ProcessBuilder(executable, "-v", "error", "-nostdin", *arguments)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            // Hängt ffmpeg (z.B. NAS weg), beendet der Wächter den Prozess und damit das Lesen.
+            val timeout = CompletableFuture.delayedExecutor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            val watchdog = CompletableFuture.runAsync({ process.destroyForcibly() }, timeout)
+            try {
+                val output = process.inputStream.use { it.readBytes() }
+                output.takeIf { process.waitFor() == 0 && it.isNotEmpty() }
+            } finally {
+                watchdog.cancel(false)
+                process.destroyForcibly()
+            }
+        }
+    }
+
+    private companion object {
+        const val TIMEOUT_SECONDS = 180L
+    }
+}
