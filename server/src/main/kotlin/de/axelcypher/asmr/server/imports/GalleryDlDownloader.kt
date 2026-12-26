@@ -67,7 +67,10 @@ class GalleryDlDownloader(
         )
         if (result.exitCode != 0) {
             val reason = errorLine(result.output, session)
-            if ("401 Unauthorized" in reason) accounts.markExpired(provider)
+            if ("401 Unauthorized" in reason && session != null) {
+                accounts.markExpired(provider)
+                throw DownloadException(accessMessage(provider))
+            }
             if (DENIED.containsMatchIn(reason)) throw DownloadException("${accessMessage(provider)} ($reason)")
             if ("NotFoundError" in reason) throw DownloadException(unknownPost(provider))
             throw DownloadException(reason)

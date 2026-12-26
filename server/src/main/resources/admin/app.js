@@ -925,18 +925,18 @@ function sourcesBox(accounts, after) {
           : `Verbunden${a.account ? ` als ${a.account}` : ''} seit ${new Date(a.connectedAt).toLocaleDateString('de-DE')}`;
       return h('div', { class: 'row' },
         h('div', { class: 'grow' }, name, h('div', { class: 'small muted', style: a.expired ? { color: 'var(--danger)' } : {} }, status)),
-        h('button', {
+        h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('button', {
           onclick: async () => {
             const session = prompt(`${name}: ${hint} einfügen`);
             if (session && await run(() => api(`/sources/${a.provider}`, { method: 'PUT', body: { session } }), `${name} verbunden`) !== undefined) after();
           },
-        }, 'Sitzung einfügen'),
+        }, 'Einfügen'),
         a.connected && h('button', {
           class: 'danger',
           onclick: async () => {
             if (confirm(`${name} trennen?`) && await run(() => api(`/sources/${a.provider}`, { method: 'DELETE' }), `${name} getrennt`) !== undefined) after();
           },
-        }, 'Trennen'));
+        }, 'Trennen')));
     }));
 }
 
