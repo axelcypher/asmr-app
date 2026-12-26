@@ -3,7 +3,7 @@ FROM denoland/deno:bin-2.9.7 AS deno
 
 FROM eclipse-temurin:21-jre-noble
 
-ARG YTDLP_VERSION=2026.08.19
+ARG YTDLP_VERSION=2026.12.12
 
 # ffmpeg: Audio extrahieren und Thumbnails konvertieren; deno: JS-Runtime, die yt-dlp für YouTube braucht.
 RUN apt-get update \
