@@ -2,6 +2,7 @@ package de.axelcypher.asmr.server.mcp
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.InetAddress
 import java.net.Inet6Address
@@ -10,6 +11,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import kotlin.time.Duration.Companion.minutes
 
 fun interface ChatFiles {
     /** Lädt eine Datei, die ein Chat-Client als Adresse übergibt. */
@@ -24,14 +26,18 @@ class HttpChatFiles : ChatFiles {
     private val http = HttpClient.newBuilder()
         .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(10)).build()
 
-    override suspend fun fetch(address: String, maxBytes: Long): ByteArray = runInterruptible(Dispatchers.IO) {
+    /** Das Zeitlimit umfasst auch einen absichtlich langsam gesendeten Inhalt. */
+    override suspend fun fetch(address: String, maxBytes: Long): ByteArray =
+        withTimeoutOrNull(5.minutes) { download(address, maxBytes) } ?: throw ToolException("Datei nicht abrufbar: Zeitüberschreitung")
+
+    private suspend fun download(address: String, maxBytes: Long): ByteArray = runInterruptible(Dispatchers.IO) {
         val uri = runCatching { URI(address) }.getOrNull()
         if (uri?.scheme?.lowercase() != "https" || uri.host == null) throw ToolException("download_url muss eine https-Adresse sein")
         try {
             if (InetAddress.getAllByName(uri.host.removeSurrounding("[", "]")).any { !isPublic(it) }) {
                 throw ToolException("download_url zeigt nicht ins öffentliche Internet")
             }
-            val request = HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(5)).build()
+            val request = HttpRequest.newBuilder(uri).build()
             val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
             response.body().use { body ->
                 if (response.statusCode() != 200) throw ToolException("Datei nicht abrufbar (HTTP ${response.statusCode()})")
@@ -52,6 +58,11 @@ internal fun isPublic(address: InetAddress): Boolean {
         return false
     }
     val bytes = address.address.map { it.toInt() and 0xff }
-    // fc00::/7 (lokales IPv6) bzw. 100.64.0.0/10 (Provider-NAT, Tailscale).
-    return if (address is Inet6Address) bytes[0] and 0xfe != 0xfc else !(bytes[0] == 100 && bytes[1] in 64..127)
+    // Nur 2000::/3 ist öffentlich vergeben; 2002::/16 (6to4) und 2001:0::/32 (Teredo) verpacken IPv4-Adressen.
+    if (address is Inet6Address) {
+        return bytes[0] and 0xe0 == 0x20 && !(bytes[0] == 0x20 && bytes[1] == 0x02) &&
+            !(bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0 && bytes[3] == 0)
+    }
+    // 100.64.0.0/10: Provider-NAT, Tailscale; 198.18.0.0/15: Messnetze; ab 240: reserviert.
+    return !(bytes[0] == 0 || bytes[0] == 100 && bytes[1] in 64..127 || bytes[0] == 198 && bytes[1] in 18..19 || bytes[0] >= 240)
 }

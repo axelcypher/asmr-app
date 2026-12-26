@@ -507,11 +507,7 @@ function bulkActions(ids, after) {
     h('div', { class: 'row' },
       trigger, level, levelLabel,
       h('button', {
-        onclick: () => trigger.value && each(async (id) => {
-          const item = await api(`/items/${id}`);
-          const levels = { ...item.levels, [trigger.value]: Number(level.value) };
-          await api(`/items/${id}`, { method: 'PATCH', body: { levels: Object.fromEntries(Object.entries(levels).filter(([, l]) => l > 0)) } });
-        }, 'Trigger gesetzt'),
+        onclick: () => trigger.value && each((id) => api(`/items/${id}`, { method: 'PATCH', body: { levelChanges: { [trigger.value]: Number(level.value) } } }), 'Trigger gesetzt'),
       }, 'Trigger setzen'),
       folder,
       h('button', { onclick: () => folder.value !== '__' && each((id) => api(`/items/${id}`, { method: 'PATCH', body: { folder: folder.value } }), 'Verschoben') }, 'Verschieben')),

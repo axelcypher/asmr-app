@@ -52,10 +52,12 @@ was die Weboberfläche kann, und rufen dafür dieselbe API mit denselben Rechten
 - **Hochladen:** `upload_clip` (Base64 oder Datei aus dem Chat) und `create_upload_link` für große Dateien,
   auch in Teilen. Vorhandene Dateien werden nie überschrieben.
 - **Klassifizieren:** `set_triggers` für mehrere Tracks auf einmal, Beschreibung des Inhalts (steht auch in
-  der Metadaten-Datei), Filter `untagged` für Tracks ohne Trigger.
+  der Metadaten-Datei), Filter `untagged` für Tracks ohne Trigger und `unrated` für alles, was noch niemand bewertet hat
+  (keine Trigger oder alle auf 5, wie die Erkennung beim Import sie setzt).
 
 Anmeldung per `Authorization: Bearer <ASMR_AGENT_API_KEY>`; der Schlüssel gilt für `/mcp` und die ganze API
-und handelt als Konto `ASMR_AGENT_USER`. Session-Tokens gehen ebenso. Neue Funktionen der Weboberfläche
+und handelt als Konto `ASMR_AGENT_USER`, das eigene Favoriten und Playlists hat. Gesperrt wird der Zugang,
+indem man den Schlüssel entfernt; ein gelöschtes Konto legt der nächste Start neu an. Session-Tokens gehen ebenso. Neue Funktionen der Weboberfläche
 bekommen auch ein Tool in `mcp/McpTools.kt`.
 
 Dieselben Funktionen ohne MCP: `GET /api/items/{id}/clip?start=&duration=`, `GET /api/items/{id}/frame?at=`,
@@ -82,7 +84,7 @@ Im Provider (Authentik) als Redirect-URI eintragen: `https://<host>/api/auth/sso
 | `ASMR_PORT` | HTTP-Port | `8080` |
 | `ASMR_DATA_DIR` | Datenbank, temporäre Downloads | `/data` |
 | `ASMR_MEDIA_DIR` | Audiodateien und Cover | `/media` |
-| `ASMR_PUBLIC_URL` | öffentliche Basis-URL, Pflicht für SSO | – |
+| `ASMR_PUBLIC_URL` | öffentliche Basis-URL, Pflicht für SSO; Basis der Links für Agenten, sonst zählt die Adresse der Anfrage | – |
 | `ASMR_YTDLP` | Pfad zu yt-dlp | `yt-dlp` |
 | `ASMR_AGENT_API_KEY` | Schlüssel für Agenten, mindestens 32 Zeichen; leer schaltet den Zugang ab. Auch als Datei über `ASMR_AGENT_API_KEY_FILE` | – |
 | `ASMR_AGENT_USER` | Konto, als das der Schlüssel handelt; fehlt es, legt der Server es als Admin ohne Passwort an | `agent` |

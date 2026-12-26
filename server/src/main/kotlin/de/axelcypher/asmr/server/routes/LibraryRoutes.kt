@@ -108,13 +108,16 @@ fun Route.libraryRoutes(services: Services) {
             val rule = call.receive<FolderAccessDto>()
             val path = cleanFolder(rule.path)
             if (path.isEmpty()) throw ApiException(HttpStatusCode.BadRequest, "Die oberste Ebene lässt sich nicht einschränken")
+            // Ein Tippfehler ließe den gemeinten Ordner offen; Regeln zu verschwundenen Ordnern bleiben änderbar.
+            if (services.folderAccess.rules().none { it.path == path }) requireFolder(services, path)
             services.folderAccess.set(rule.copy(path = path))
             call.respond(HttpStatusCode.NoContent)
         }
 
         delete {
             call.requireAdmin()
-            services.folderAccess.remove(cleanFolder(call.request.queryParameters["path"].orEmpty()))
+            val path = cleanFolder(call.request.queryParameters["path"].orEmpty())
+            if (services.folderAccess.remove(path) == 0) throw ApiException(HttpStatusCode.NotFound, "Keine Regel für: $path")
             call.respond(HttpStatusCode.NoContent)
         }
     }
@@ -176,6 +179,10 @@ fun Route.libraryRoutes(services: Services) {
             call.respond(services.creators.get(name))
         }
     }
+}
+
+internal suspend fun requireFolder(services: Services, path: String) {
+    if (!services.scanner.folderExists(path)) throw ApiException(HttpStatusCode.NotFound, "Ordner nicht gefunden: $path")
 }
 
 private fun ApplicationCall.creatorName() =

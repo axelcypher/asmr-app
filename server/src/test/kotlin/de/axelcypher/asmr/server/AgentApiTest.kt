@@ -52,6 +52,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeTrue
 import java.net.InetAddress
 import java.nio.file.Files
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.nio.file.Path
 import java.util.Base64
 import kotlin.io.path.createDirectories
@@ -96,7 +102,7 @@ class AgentApiTest {
         root.toFile().deleteRecursively()
     }
 
-    private class Api(val http: HttpClient, val scanner: LibraryScanner, val token: String = KEY) {
+    private class Api(val http: HttpClient, val scanner: LibraryScanner, val token: String = KEY, val services: Services) {
         suspend fun rpc(body: String, token: String? = this.token): HttpResponse = http.post("/mcp") {
             token?.let { bearerAuth(it) }
             contentType(ContentType.Application.Json)
@@ -124,6 +130,9 @@ class AgentApiTest {
             return result.text()
         }
 
+        suspend fun uploadPath(arguments: String) = ApiJson.decodeFromString<LinkDto>(call("create_upload_link", arguments)).url
+            .removePrefix("https://asmr.example")
+
         suspend fun item(id: Long): ItemDto = ApiJson.decodeFromString(call("get_item", """{"itemId":$id}"""))
     }
 
@@ -131,6 +140,7 @@ class AgentApiTest {
         probe: MediaProbe = FakeProbe,
         extractor: MediaExtractor = FakeExtractor,
         maxUploadBytes: Long = 1024 * 1024,
+        publicUrl: String? = "https://asmr.example",
         block: suspend (Api) -> Unit,
     ) {
         val lock = Mutex()
@@ -147,13 +157,13 @@ class AgentApiTest {
             worker = ImportWorker(imports, items, Downloader { _, _ -> error("kein Download") }, root.resolve("tmp"), media, lock),
             sso = null, scanner = scanner, avatarFetcher = { _, _ -> }, mediaDir = media,
             coverDir = root.resolve("covers"), avatarDir = root.resolve("avatars"),
-            extractor = extractor, publicUrl = "https://asmr.example", maxUploadBytes = maxUploadBytes,
+            extractor = extractor, publicUrl = publicUrl, maxUploadBytes = maxUploadBytes,
             agent = AgentAccess(KEY, agent.id, users), selfClient = { self },
         )
         testApplication {
             application { asmrModule(services) }
             self = createClient { }
-            block(Api(self, scanner))
+            block(Api(self, scanner, services = services))
         }
     }
 
@@ -179,6 +189,9 @@ class AgentApiTest {
         assertEquals(HttpStatusCode.Accepted, api.rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""").status)
         assertEquals(HttpStatusCode.BadRequest, api.rpc("kaputt").status)
         assertEquals(HttpStatusCode.BadRequest, api.rpc("[]").status)
+        assertEquals(HttpStatusCode.Accepted, api.rpc("""{"jsonrpc":"2.0","id":1,"result":{}}""").status)
+        assertEquals(1, ApiJson.parseToJsonElement(
+            api.rpc("""[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"x"}]""").bodyAsText()).jsonArray.size)
         assertEquals(-32601, api.result("gibtsnicht")["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
 
         val tools = api.result("tools/list")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject }
@@ -221,6 +234,42 @@ class AgentApiTest {
 
         api.call("delete_item", """{"itemId":$a}""")
         assertFalse(media.resolve("Regen/a.mp3").exists())
+    }
+
+    @Test
+    fun `gleichzeitige trigger-aenderungen gehen nicht verloren`() = api { api ->
+        val id = api.scanned("a.mp3")
+        val names = listOf("Rain", "Tapping", "Whispering", "Kisses", "Water", "Brushing")
+        coroutineScope {
+            names.forEach { launch { api.call("set_triggers", """{"itemIds":[$id],"levels":{"$it":4}}""") } }
+            launch { api.scanner.scan() }
+        }
+        assertEquals(names.toSet(), api.item(id).levels.keys)
+        assertEquals(names.toSet(), Sidecars.read(media.resolve("a.mp3"))!!.levels!!.keys)
+        assertTrue("Wispering" in api.call("set_triggers", """{"itemIds":[$id],"levels":{"Wispering":4}}"""))
+    }
+
+    @Test
+    fun `unbewertete tracks finden`() = api { api ->
+        val automatic = api.scanned("Rain.mp3")
+        val rated = api.scanned("b.mp3")
+        items.updateMetadata(automatic, null, null, mapOf("Rain" to 5))
+        api.call("set_triggers", """{"itemIds":[$rated],"levels":{"Rain":5,"Tapping":2}}""")
+        val page = ApiJson.decodeFromString<de.axelcypher.asmr.api.ItemPage>(api.call("list_items", """{"unrated":true}"""))
+        assertEquals(listOf(automatic), page.items.map { it.id })
+        assertTrue("TITLE" in api.fails("list_items", """{"sort":"foo"}"""))
+    }
+
+    @Test
+    fun `falscher ordner aendert nichts`() = api { api ->
+        val id = api.scanned("a.mp3")
+        assertTrue("Ungültiger Ordner" in api.fails("update_item", """{"itemId":$id,"title":"neu","folder":"../x"}"""))
+        assertEquals("a", api.item(id).title)
+        assertTrue("Ordner nicht gefunden" in api.fails("set_folder_access", """{"path":"Nix"}"""))
+        file("Da/b.mp3")
+        assertTrue("Benutzer nicht gefunden" in api.fails("set_folder_access", """{"path":"Da","userIds":[55]}"""))
+        assertEquals("Da sehen jetzt nur noch: Admins.", api.call("set_folder_access", """{"path":"Da"}"""))
+        assertTrue("Keine Regel" in api.fails("remove_folder_access", """{"path":"Dax"}"""))
     }
 
     @Test
@@ -337,16 +386,94 @@ class AgentApiTest {
         assertEquals(HttpStatusCode.Conflict, api.http.put("$path?offset=2") { setBody("x") }.status)
         assertEquals(HttpStatusCode.Created, api.http.put("$path?offset=3") { setBody("def") }.status)
         assertEquals("abcdef", media.resolve("Uploads/lang.mp3").readText())
-        assertEquals(HttpStatusCode.NotFound, api.http.put(path) { setBody("nochmal") }.status)
+        // Ging die Antwort verloren, liefert die Wiederholung denselben Track.
+        assertEquals("lang", ApiJson.decodeFromString<ItemDto>(api.http.put("$path?offset=3") { setBody("def") }.bodyAsText()).title)
+        assertEquals(1, items.audioPaths().size)
         assertTrue(uploads.listDirectoryEntries().isEmpty())
     }
 
     @Test
+    fun `upload uebernimmt nichts von gleichnamigen dateien`() = api { api ->
+        val id = api.scanned("S/rain.mp3")
+        file("S/bild.jpg")
+        listOf("rain.wav", "Rain.mp3", "bild.mp3").forEach {
+            assertTrue("gibt es schon" in api.fails("create_upload_link", """{"fileName":"$it","folder":"S"}"""), it)
+        }
+        assertTrue("dort liegt eine Datei" in api.fails("create_upload_link", """{"fileName":"x.mp3","folder":"S/rain.mp3"}"""))
+        assertTrue("Ungültiger Ordner" in api.fails("create_upload_link", """{"fileName":"x.mp3","folder":"a\u0000b"}"""))
+        assertEquals("rain", api.item(id).title)
+
+        // Die Datei kam erst nach dem Ausstellen dazu: sie bleibt, der Upload ist weg.
+        val path = api.uploadPath("""{"fileName":"neu.mp3","folder":"S"}""")
+        file("S/neu.mp3")
+        assertEquals(HttpStatusCode.BadRequest, api.http.put(path) { setBody("anders") }.status)
+        assertEquals("x", media.resolve("S/neu.mp3").readText())
+        assertTrue(uploads.listDirectoryEntries().isEmpty())
+
+        val long = "雨".repeat(110)
+        val data = Base64.getEncoder().encodeToString("inhalt".toByteArray())
+        api.call("upload_clip", """{"fileName":"$long.mp3","dataBase64":"$data"}""")
+    }
+
+    @Test
+    fun `links verlieren ihre rechte mit dem konto`() = api { api ->
+        val id = api.scanned("Da/a.mp3")
+        val guest = users.create("gast", "zehn-zeichen-lang", isAdmin = false)
+        val session = users.createSession(guest.id)
+        val link = ApiJson.decodeFromString<LinkDto>(api.raw("create_media_link", """{"itemId":$id}""", session).text()).url
+            .removePrefix("https://asmr.example")
+        assertEquals(HttpStatusCode.OK, api.http.get(link).status)
+        api.call("set_folder_access", """{"path":"Da"}""")
+        assertEquals(HttpStatusCode.NotFound, api.http.get(link).status)
+
+        val admin = users.create("chef", "zehn-zeichen-lang", isAdmin = true)
+        val upload = ApiJson.decodeFromString<LinkDto>(
+            api.raw("create_upload_link", """{"fileName":"b.mp3"}""", users.createSession(admin.id)).text(),
+        ).url.removePrefix("https://asmr.example")
+        users.delete(admin.id)
+        assertEquals(HttpStatusCode.NotFound, api.http.put(upload) { setBody("x") }.status)
+    }
+
+    @Test
+    fun `links zeigen ohne oeffentliche adresse auf die der anfrage`() = api(publicUrl = null) { api ->
+        val answer = api.http.post("/mcp") {
+            bearerAuth(KEY)
+            header(HttpHeaders.Host, "nas.example")
+            header(HttpHeaders.XForwardedProto, "https")
+            setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_upload_link","arguments":{"fileName":"a.mp3"}}}""")
+        }.bodyAsText()
+        assertTrue("https://nas.example/api/uploads/" in answer, answer)
+    }
+
+    /** Über einen echten Socket: der Testclient kann eine Verbindung nicht mittendrin verlieren. */
+    @Test
+    fun `abgebrochener upload wird kein track`() = api { api ->
+        val server = embeddedServer(Netty, port = 0, host = "127.0.0.1") { asmrModule(api.services) }.start()
+        try {
+            val port = server.engine.resolvedConnectors().single().port
+            val path = api.uploadPath("""{"fileName":"halb.mp3"}""")
+            java.net.Socket("127.0.0.1", port).use {
+                it.getOutputStream().write("PUT $path HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nhalb".toByteArray())
+                it.getOutputStream().flush()
+                delay(300)
+            }
+            withTimeout(5_000) { while (uploads.listDirectoryEntries().none { it.readText() == "halb" }) delay(20) }
+            delay(300)
+            assertTrue(items.audioPaths().isEmpty())
+            // Derselbe Link gilt weiter, auch zum Fortsetzen.
+            assertEquals(HttpStatusCode.Created, api.http.put("$path?offset=4") { setBody("ganz") }.status)
+            assertEquals("halbganz", media.resolve("Uploads/halb.mp3").readText())
+        } finally {
+            server.stop(0, 0)
+        }
+    }
+
+    @Test
     fun `dateien aus dem chat nur aus dem oeffentlichen netz`() {
-        listOf("127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1").forEach {
+        listOf("127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.1.2.3", "198.18.0.1", "255.255.255.255", "::1", "fd00::1", "64:ff9b::a00:1", "2002:a00:1::1").forEach {
             assertFalse(isPublic(InetAddress.getByName(it)), it)
         }
-        assertTrue(isPublic(InetAddress.getByName("8.8.8.8")))
+        listOf("8.8.8.8", "2606:4700::1111").forEach { assertTrue(isPublic(InetAddress.getByName(it)), it) }
         runBlocking {
             assertFailsWith<ToolException> { HttpChatFiles().fetch("https://127.0.0.1/x", 10) }
             assertFailsWith<ToolException> { HttpChatFiles().fetch("http://8.8.8.8/x", 10) }

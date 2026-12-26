@@ -42,6 +42,7 @@ fun Route.itemRoutes(services: Services) {
                 tags = params.getAll("tag").orEmpty(),
                 creator = params["creator"],
                 untaggedOnly = params["untagged"] == "true",
+                unratedOnly = params["unrated"] == "true",
                 favoritesOnly = params["favorites"] == "true",
                 category = params["category"]?.toLongOrNull()?.let { services.categories.members(it) },
                 ambientFolders = if (params["ambient"] == "true") services.ambientFolders.list() else null,
@@ -68,12 +69,16 @@ fun Route.itemRoutes(services: Services) {
                 val request = call.receive<UpdateItemRequest>()
                 val id = call.longParameter("id")
                 services.items.record(id) ?: notFound()
-                val title = request.title?.trim()?.ifEmpty { null }
-                if (title != null || request.creator != null || request.levels != null || request.description != null) {
-                    services.items.updateMetadata(id, title, request.creator?.trim(), request.levels, request.description?.trim())
-                    services.scanner.saveMetadata(id)
-                }
+                // Zuerst verschieben: das kann scheitern, dann bleibt alles unverändert.
                 request.folder?.let { services.scanner.move(id, it) }
+                val title = request.title?.trim()?.ifEmpty { null }
+                val changes = listOf(title, request.creator, request.levels, request.levelChanges, request.description)
+                if (changes.any { it != null }) {
+                    services.scanner.saveMetadata(id) {
+                        services.items.updateMetadata(id, title, request.creator?.trim(), request.levels, request.description?.trim())
+                        request.levelChanges?.let { services.items.changeLevels(id, it) }
+                    }
+                }
                 call.respond(services.items.get(id, call.viewer(services))!!)
             }
 

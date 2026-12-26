@@ -21,7 +21,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import kotlin.io.path.createDirectories
@@ -38,6 +41,15 @@ import kotlin.time.Duration
 data class ScanResult(val found: Int, val added: Int, val removed: Int, val updated: Int = 0, val moved: Int = 0)
 
 class LibraryException(message: String) : Exception(message)
+
+/** Platte voll, NAS weg, keine Rechte: liegt am Server, nicht an der Anfrage. */
+class StorageException(cause: IOException) : Exception(cause.toString(), cause)
+
+internal inline fun <T> storing(block: () -> T): T = try {
+    block()
+} catch (e: IOException) {
+    throw StorageException(e)
+}
 
 /**
  * Alles, was Dateien im Medienordner anfasst: Scan, Abgleich von Cover und Metadaten-Datei,
@@ -124,7 +136,8 @@ class LibraryScanner(
         val known = items.audioPathsById()
         val knownPaths = known.map { it.second }.toSet()
         val newByName = files.filter { relativePath(it) !in knownPaths }.groupBy { it.name }
-        val missing = known.filter { (_, path) -> path !in present }
+        // exists: seit dem Einlesen kann ein Upload oder Import dazugekommen sein.
+        val missing = known.filter { (_, path) -> path !in present && !mediaDir.resolve(path).exists() }
         val missingByName = missing.groupBy { it.second.substringAfterLast('/') }
         val renames = mutableListOf<Pair<String, String>>()
         for ((name, gone) in missingByName) {
@@ -156,8 +169,10 @@ class LibraryScanner(
         }
     }
 
-    /** Schreibt die aktuellen Metadaten eines Items in seine Metadaten-Datei. */
-    suspend fun saveMetadata(id: Long) = libraryLock.withLock {
+    /** Schreibt die aktuellen Metadaten eines Items in seine Metadaten-Datei, nach [change] an der Datenbank. */
+    suspend fun saveMetadata(id: Long, change: suspend () -> Unit = {}) = libraryLock.withLock {
+        // Unter der Sperre, sonst setzt ein Scan die Änderung aus der noch alten Datei zurück.
+        change()
         val record = items.record(id) ?: throw LibraryException("Nicht gefunden")
         withContext(Dispatchers.IO) { Sidecars.write(mediaDir.resolve(record.audioPath), record.toSidecar()) }
     }
@@ -208,63 +223,107 @@ class LibraryScanner(
         items.delete(id)
     }
 
-    /**
-     * Nimmt eine hochgeladene Datei ([source], außerhalb des Medienordners) in die Bibliothek auf und
-     * liefert die ID des Tracks. Überschreibt nie eine vorhandene Datei.
-     */
-    suspend fun addUpload(source: Path, request: UploadRequest): Long {
+    /** Prüft vor dem Hochladen, was sich ohne die Datei prüfen lässt. */
+    suspend fun checkUpload(request: UploadRequest) {
+        val target = uploadTarget(request)
+        withContext(Dispatchers.IO) { requireFreeName(target) }
+    }
+
+    private fun uploadTarget(request: UploadRequest): Path {
         val extension = request.fileName.substringAfterLast('.', "").lowercase()
         if (extension !in MEDIA_EXTENSIONS) {
             throw LibraryException("Dateityp nicht unterstützt; möglich sind ${MEDIA_EXTENSIONS.sorted().joinToString()}")
         }
         val folder = request.folder ?: visibleName(request.creator?.takeIf { it.isNotBlank() } ?: "Uploads")
-        val targetDir = resolveFolder(folder)
         val baseName = visibleName(request.fileName.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.'))
+        return resolveFolder(folder).resolve("$baseName.$extension")
+    }
+
+    /**
+     * Track, Metadaten-Datei und Cover gehören über den Namen ohne Endung zusammen: `regen.wav` neben
+     * `regen.mp3` würde dessen Metadaten übernehmen und beim Löschen mitnehmen.
+     */
+    private fun requireFreeName(target: Path) {
+        val dir = target.parent
+        if (!dir.exists()) return
+        if (!dir.isDirectory()) throw LibraryException("Ungültiger Ordner: dort liegt eine Datei")
+        val name = target.nameWithoutExtension
+        val taken = storing { dir.listDirectoryEntries() }.firstOrNull {
+            it.name.equals(Sidecars.pathFor(target).name, ignoreCase = true) ||
+                it.nameWithoutExtension.equals(name, ignoreCase = true) &&
+                it.extension.lowercase().let { ext -> ext in MEDIA_EXTENSIONS || ext in IMAGE_EXTENSIONS }
+        }
+        if (taken != null) throw LibraryException("Im Zielordner gibt es schon ${taken.name}, bitte einen anderen fileName wählen")
+    }
+
+    /**
+     * Nimmt eine hochgeladene Datei ([source], außerhalb des Medienordners) in die Bibliothek auf und
+     * liefert die ID des Tracks. Überschreibt nie eine vorhandene Datei.
+     */
+    suspend fun addUpload(source: Path, request: UploadRequest): Long {
+        val target = uploadTarget(request)
         withContext(Dispatchers.IO) { probe.probe(source) }?.durationSeconds
             ?: throw LibraryException("Keine lesbare Audio- oder Videodatei")
         return libraryLock.withLock {
-            val target = targetDir.resolve("$baseName.$extension")
-            withContext(Dispatchers.IO) {
-                targetDir.createDirectories()
-                // Die Metadaten-Datei teilen sich Dateien gleichen Namens mit anderer Endung.
-                if (target.exists() || Sidecars.pathFor(target).exists()) {
-                    throw LibraryException("Im Zielordner gibt es schon ${target.fileName}")
-                }
-            }
+            withContext(Dispatchers.IO) { requireFreeName(target) }
+            // Erst unter verstecktem Namen aufs NAS kopieren: ein Abbruch hinterlässt so keinen halben Track.
+            val temp = target.resolveSibling(".${sha256Hex(source.name).take(16)}.part")
+            var moved = false
             try {
                 withContext(Dispatchers.IO) {
-                    Files.move(source, target)
-                    Sidecars.write(
-                        target,
-                        SidecarMetadata(
-                            title = request.title?.trim()?.ifEmpty { null },
-                            creator = request.creator?.trim()?.ifEmpty { null },
-                            levels = request.levels?.let(::normalizeLevels),
-                            sourceUrl = request.sourceUrl,
-                            description = request.description?.ifBlank { null },
-                        ),
-                    )
+                    storing {
+                        createDirectories(target.parent)
+                        Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
+                        Files.move(temp, target)
+                        moved = true
+                        Sidecars.write(
+                            target,
+                            SidecarMetadata(
+                                title = request.title?.trim()?.ifEmpty { null },
+                                creator = request.creator?.trim()?.ifEmpty { null },
+                                levels = request.levels?.let(::normalizeLevels),
+                                sourceUrl = request.sourceUrl,
+                                description = request.description?.ifBlank { null },
+                            ),
+                        )
+                    }
                 }
                 items.add(describe(target, relativePath(target)))
             } catch (e: Throwable) {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    Files.deleteIfExists(target)
-                    Files.deleteIfExists(Sidecars.pathFor(target))
+                    val own = if (moved) listOf(target, Sidecars.pathFor(target)) else listOf(temp)
+                    own.forEach { file -> runCatching { Files.deleteIfExists(file) } }
                 }
                 throw e
             }
         }
     }
 
+    private fun createDirectories(dir: Path) = try {
+        dir.createDirectories()
+    } catch (e: FileAlreadyExistsException) {
+        throw LibraryException("Ungültiger Ordner: dort liegt eine Datei")
+    }
+
     /** Datei- oder Ordnername ohne Sonderzeichen, den der Scan nicht als versteckt übergeht. */
     private fun visibleName(name: String): String =
-        ImportWorker.safeName(name).let { if (isIgnored(it)) "_$it" else it }
+        ImportWorker.safeName(name).let { if (isIgnored(it)) "_$it" else it }.let {
+            // Dateisysteme begrenzen Namen auf 255 Bytes, Endungen wie .asmr.json.tmp kommen noch dazu.
+            var short = it
+            while (short.toByteArray().size > 200) short = short.dropLast(if (short.last().isLowSurrogate()) 2 else 1)
+            short.trimEnd()
+        }
 
     /** Legt einen (auch verschachtelten) Ordner an. */
     suspend fun createFolder(folder: String) {
         val dir = resolveFolder(folder)
         if (dir == mediaDir) throw LibraryException("Ordnername fehlt")
-        withContext(Dispatchers.IO) { dir.createDirectories() }
+        withContext(Dispatchers.IO) { storing { createDirectories(dir) } }
+    }
+
+    suspend fun folderExists(folder: String): Boolean {
+        val dir = resolveFolder(folder)
+        return withContext(Dispatchers.IO) { dir.isDirectory() }
     }
 
     /** Alle Unterordner (rekursiv, relativ), auch leere; versteckte Ordner ausgenommen. */
@@ -287,7 +346,11 @@ class LibraryScanner(
     private fun resolveFolder(folder: String): Path {
         val clean = folder.trim().trim('/').replace('\\', '/')
         if (clean.split('/').any { it == ".." || isIgnored(it) }) throw LibraryException("Ungültiger Ordner")
-        val dir = mediaDir.resolve(clean).normalize()
+        val dir = try {
+            mediaDir.resolve(clean).normalize()
+        } catch (e: InvalidPathException) {
+            throw LibraryException("Ungültiger Ordner")
+        }
         if (!dir.startsWith(mediaDir.normalize())) throw LibraryException("Ungültiger Ordner")
         return dir
     }
@@ -307,32 +370,37 @@ class LibraryScanner(
     /** Übernimmt geänderte Metadaten-Dateien und neu hinzugekommene oder entfernte Cover. */
     private suspend fun syncExisting(): Int {
         var updated = 0
-        for (record in items.records()) {
-            val file = mediaDir.resolve(record.audioPath)
-            val (cover, sidecar) = withContext(Dispatchers.IO) { findCover(file) to Sidecars.read(file) }
-            var changed = false
-            if (cover != record.coverPath) {
-                items.setCover(record.id, cover)
-                changed = true
-            }
-            if (sidecar != null) {
-                val title = sidecar.title?.takeIf { it != record.title }
-                val creator = sidecar.creator?.takeIf { it != record.creator }
-                val levels = sidecar.levels?.let(::normalizeLevels)?.takeIf { it != record.levels }
-                val description = sidecar.description?.takeIf { it != record.description }
-                if (title != null || creator != null || levels != null || description != null) {
-                    items.updateMetadata(record.id, title, creator, levels, description)
-                    changed = true
-                }
-                val ambient = sidecar.ambient ?: false
-                if (ambient != record.ambient) {
-                    items.setAmbient(record.id, ambient)
-                    changed = true
-                }
-            }
-            if (changed) updated++
+        for ((id, _) in items.audioPathsById()) {
+            // Je Track unter der Sperre und frisch gelesen, damit keine Änderung dazwischen verloren geht.
+            if (libraryLock.withLock { items.record(id)?.let { syncTrack(it) } == true }) updated++
         }
         return updated
+    }
+
+    private suspend fun syncTrack(record: ItemRecord): Boolean {
+        val file = mediaDir.resolve(record.audioPath)
+        val (cover, sidecar) = withContext(Dispatchers.IO) { findCover(file) to Sidecars.read(file) }
+        var changed = false
+        if (cover != record.coverPath) {
+            items.setCover(record.id, cover)
+            changed = true
+        }
+        if (sidecar != null) {
+            val title = sidecar.title?.takeIf { it != record.title }
+            val creator = sidecar.creator?.takeIf { it != record.creator }
+            val levels = sidecar.levels?.let(::normalizeLevels)?.takeIf { it != record.levels }
+            val description = sidecar.description?.takeIf { it != record.description }
+            if (title != null || creator != null || levels != null || description != null) {
+                items.updateMetadata(record.id, title, creator, levels, description)
+                changed = true
+            }
+            val ambient = sidecar.ambient ?: false
+            if (ambient != record.ambient) {
+                items.setAmbient(record.id, ambient)
+                changed = true
+            }
+        }
+        return changed
     }
 
     private fun mediaFiles(): List<Path> {

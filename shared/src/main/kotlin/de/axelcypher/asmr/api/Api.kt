@@ -91,6 +91,8 @@ data class UpdateItemRequest(
     val folder: String? = null,
     /** Leer entfernt die Beschreibung. */
     val description: String? = null,
+    /** Ändert nur diese Trigger, die übrigen bleiben; Stärke 0 entfernt einen Trigger. */
+    val levelChanges: Map<String, Int>? = null,
 )
 
 @Serializable

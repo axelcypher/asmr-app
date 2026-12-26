@@ -115,6 +115,7 @@ fun main() {
         asmrModule(services)
         worker.start(this)
         scanner.start(this, config.scanIntervalMinutes.minutes)
+        links.start(this)
     }.start(wait = true)
 }
 

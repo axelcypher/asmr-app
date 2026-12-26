@@ -1,5 +1,6 @@
 package de.axelcypher.asmr.server.db
 
+import de.axelcypher.asmr.api.DETECTED_TRIGGER_LEVEL
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
 import de.axelcypher.asmr.api.ItemSort
@@ -60,6 +61,8 @@ data class ItemQuery(
     val maxDuration: Double? = null,
     /** Nur Tracks ohne einen einzigen Trigger. */
     val untaggedOnly: Boolean = false,
+    /** Nur Tracks, die noch niemand bewertet hat: ohne Trigger oder alle auf der Stärke der Erkennung. */
+    val unratedOnly: Boolean = false,
     val sort: ItemSort = ItemSort.TITLE,
     val page: Int = 0,
     val pageSize: Int = 60,
@@ -136,6 +139,10 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             args += it
         }
         if (q.untaggedOnly) where += "NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id)"
+        if (q.unratedOnly) {
+            where += "NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.level <> ?)"
+            args += DETECTED_TRIGGER_LEVEL
+        }
         if (q.favoritesOnly) where += "f.item_id IS NOT NULL"
         q.category?.let { anyOf(where, args, it.itemIds, it.folders, extra = null) }
         q.ambientFolders?.let { anyOf(where, args, emptySet(), it, extra = "i.is_ambient = 1") }
@@ -191,6 +198,12 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         creator?.let { update("UPDATE items SET creator = ? WHERE id = ?", it.ifBlank { null }, id) }
         description?.let { update("UPDATE items SET description = ? WHERE id = ?", it.ifBlank { null }, id) }
         levels?.let { setLevels(id, it) }
+    }
+
+    /** Ändert einzelne Trigger in einem Schritt, damit gleichzeitige Änderungen sich nicht überschreiben. */
+    suspend fun changeLevels(id: Long, changes: Map<String, Int>) = db.tx {
+        val names = changes.keys.map { it.trim().lowercase() }.toSet()
+        setLevels(id, levelsOf(id).filterKeys { it.lowercase() !in names } + changes)
     }
 
     suspend fun setPaths(id: Long, audioPath: String, coverPath: String?) = db.tx {

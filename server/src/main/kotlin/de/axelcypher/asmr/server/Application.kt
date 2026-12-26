@@ -16,10 +16,12 @@ import de.axelcypher.asmr.server.db.UserRecord
 import de.axelcypher.asmr.server.db.UserStore
 import de.axelcypher.asmr.server.imports.AvatarFetcher
 import de.axelcypher.asmr.server.imports.ImportWorker
+import de.axelcypher.asmr.server.library.BusyException
 import de.axelcypher.asmr.server.library.FfmpegExtractor
 import de.axelcypher.asmr.server.library.LibraryException
 import de.axelcypher.asmr.server.library.LibraryScanner
 import de.axelcypher.asmr.server.library.MediaExtractor
+import de.axelcypher.asmr.server.library.StorageException
 import de.axelcypher.asmr.server.mcp.ChatFiles
 import de.axelcypher.asmr.server.mcp.HttpChatFiles
 import de.axelcypher.asmr.server.mcp.mcpRoutes
@@ -35,6 +37,7 @@ import de.axelcypher.asmr.server.routes.libraryRoutes
 import de.axelcypher.asmr.server.routes.userRoutes
 import io.ktor.client.HttpClient
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.decodeURLPart
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
@@ -152,10 +155,8 @@ fun Application.asmrModule(services: Services) {
     install(CallLogging) {
         level = Level.INFO
         filter { it.request.path() != "/health" }
-        // Der Token in diesen Links ersetzt die Anmeldung und gehört nicht ins Log.
         format { call ->
-            val path = call.request.path().replace(LINK_TOKEN, "$1***")
-            "${call.response.status() ?: "Unhandled"}: ${call.request.httpMethod.value} - $path in ${call.processingTimeMillis()}ms"
+            "${call.response.status() ?: "Unhandled"}: ${call.request.httpMethod.value} - ${call.safePath()} in ${call.processingTimeMillis()}ms"
         }
     }
     install(StatusPages) {
@@ -163,16 +164,23 @@ fun Application.asmrModule(services: Services) {
         exception<LibraryException> { call, e ->
             call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Fehlgeschlagen"))
         }
+        exception<BusyException> { call, e ->
+            call.respond(HttpStatusCode.ServiceUnavailable, ErrorDto(e.message ?: "Gerade ausgelastet"))
+        }
+        exception<StorageException> { call, e ->
+            log.error("Speichern fehlgeschlagen bei {}", call.safePath(), e)
+            call.respond(HttpStatusCode.InsufficientStorage, ErrorDto("Speichern auf dem Server fehlgeschlagen"))
+        }
         exception<BadRequestException> { call, e ->
             call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Ungültige Anfrage"))
         }
         exception<Throwable> { call, e ->
             // Der Player bricht Streams beim Spulen und Titelwechsel ab; das ist kein Serverfehler.
             if (generateSequence(e) { it.cause }.any { it is java.io.IOException }) {
-                log.debug("Verbindung abgebrochen bei {}", call.request.path())
+                log.debug("Verbindung abgebrochen bei {}", call.safePath())
                 return@exception
             }
-            log.error("Unbehandelter Fehler bei {}", call.request.path(), e)
+            log.error("Unbehandelter Fehler bei {}", call.safePath(), e)
             call.respond(HttpStatusCode.InternalServerError, ErrorDto("Interner Fehler"))
         }
     }
@@ -214,7 +222,13 @@ fun Application.asmrModule(services: Services) {
     }
 }
 
-private val LINK_TOKEN = Regex("^(/api/(?:links|uploads)/)(?!link$).+")
+private val LINK_TOKEN = Regex("^(/+api/+(?:links|uploads)/+)(?!link$).+", RegexOption.DOT_MATCHES_ALL)
+
+/** Pfad fürs Log: der Token in Medien- und Upload-Links ersetzt die Anmeldung und gehört nicht hinein. */
+private fun ApplicationCall.safePath(): String {
+    val path = request.path()
+    return (runCatching { path.decodeURLPart() }.getOrNull() ?: path).replace(LINK_TOKEN, "$1***")
+}
 
 /** Session-Cookie der Weboberfläche. */
 const val SESSION_COOKIE = "asmr_session"

@@ -27,7 +27,7 @@ interface MediaProbe {
  * Nur echte Mediencontainer: eine als .mp3 getarnte Playlist (HLS, concat) könnte ffmpeg sonst andere
  * Dateien des Servers oder Adressen im Netz öffnen lassen.
  */
-internal const val MEDIA_FORMATS = "mp3,aac,ogg,flac,wav,w64,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm"
+internal const val MEDIA_FORMATS = "mp3,aac,ogg,flac,wav,w64,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts"
 
 /** ffprobe/ffmpeg aus dem Container-Image. */
 class FfmpegProbe : MediaProbe {

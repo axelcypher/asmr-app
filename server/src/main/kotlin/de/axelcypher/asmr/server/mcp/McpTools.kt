@@ -1,6 +1,8 @@
 package de.axelcypher.asmr.server.mcp
 
+import de.axelcypher.asmr.api.AccessOverviewDto
 import de.axelcypher.asmr.api.ApiJson
+import de.axelcypher.asmr.api.CatalogDto
 import de.axelcypher.asmr.api.CategoryDetailDto
 import de.axelcypher.asmr.api.CategoryDto
 import de.axelcypher.asmr.api.CategoryRequest
@@ -10,6 +12,7 @@ import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportRequest
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
+import de.axelcypher.asmr.api.LinkDto
 import de.axelcypher.asmr.api.MediaLinkRequest
 import de.axelcypher.asmr.api.NameRequest
 import de.axelcypher.asmr.api.OrderRequest
@@ -24,6 +27,7 @@ import de.axelcypher.asmr.server.mcp.Effect.DESTRUCTIVE
 import de.axelcypher.asmr.server.mcp.Effect.READ
 import de.axelcypher.asmr.server.mcp.Effect.WRITE
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.request.url
@@ -31,6 +35,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
@@ -74,13 +79,14 @@ class McpTools(private val services: Services) {
                 flag("favorites", "Nur Favoriten des eigenen Kontos"),
                 flag("ambient", "Nur Ambiente"),
                 flag("untagged", "Nur Tracks ohne Trigger"),
+                flag("unrated", "Nur Tracks, die noch niemand bewertet hat: ohne Trigger oder alle auf 5 wie nach dem Import"),
                 number("minDuration", "Mindestlänge in Sekunden"),
                 number("maxDuration", "Höchstlänge in Sekunden"),
                 text("sort", "Reihenfolge, Standard TITLE; ADDED zeigt die neuesten zuerst", values = listOf("TITLE", "ADDED", "RANDOM")),
                 integer("page", "Seite ab 0"),
                 integer("pageSize", "Einträge je Seite, 1 bis 200, Standard 60"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val query = buildList {
                 a.string("search")?.let { add("q" to it) }
                 a.strings("tags")?.forEach { add("tag" to it) }
@@ -89,18 +95,19 @@ class McpTools(private val services: Services) {
                 a.boolean("favorites")?.let { add("favorites" to it) }
                 a.boolean("ambient")?.let { add("ambient" to it) }
                 a.boolean("untagged")?.let { add("untagged" to it) }
+                a.boolean("unrated")?.let { add("unrated" to it) }
                 a.double("minDuration")?.let { add("minDuration" to it) }
                 a.double("maxDuration")?.let { add("maxDuration" to it) }
                 a.string("sort")?.let { add("sort" to it) }
                 a.long("page")?.let { add("page" to it) }
                 a.long("pageSize")?.let { add("pageSize" to it) }
             }
-            json(get(token, "/items", *query.toTypedArray()))
+            json(get(caller, "/items", *query.toTypedArray()))
         },
         Tool(
             "get_item", "Ein Track mit Beschreibung, Triggern samt Stärke, Ordner, Quelle und Länge.", READ,
             listOf(integer("itemId", "ID des Tracks", required = true)),
-        ) { a, token -> json(get(token, "/items/${a.requireLong("itemId")}")) },
+        ) { a, caller -> json(get(caller, "/items/${a.requireLong("itemId")}")) },
         Tool(
             "update_item",
             "Titel, Creator, Beschreibung, Ordner oder die komplette Trigger-Matrix eines Tracks ändern. Nur angegebene Felder ändern sich. Einzelne Trigger setzt set_triggers.",
@@ -113,11 +120,11 @@ class McpTools(private val services: Services) {
                 levelMap("levels", "Ersetzt ALLE Trigger des Tracks: Name zu Stärke 0 bis 10"),
                 text("folder", "Verschiebt die Datei in diesen Ordner, leer heißt oberste Ebene"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val request = UpdateItemRequest(
                 a.string("title"), a.string("creator"), a.levels("levels"), a.string("folder"), a.string("description"),
             )
-            json(send(token, HttpMethod.Patch, "/items/${a.requireLong("itemId")}", encode(request)))
+            json(send(caller, HttpMethod.Patch, "/items/${a.requireLong("itemId")}", encode(request)))
         },
         Tool(
             "set_triggers",
@@ -127,13 +134,16 @@ class McpTools(private val services: Services) {
                 integerList("itemIds", "IDs der Tracks", required = true),
                 levelMap("levels", "Name zu Stärke, z.B. {\"Whispering\": 8, \"Tapping\": 0}", required = true),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val changes = a.levels("levels")!!
-            forEachId(a.ids("itemIds")) { id ->
-                val current = ApiJson.decodeFromString<ItemDto>(get(token, "/items/$id").bodyAsText()).levels
-                val kept = current.filterKeys { name -> changes.keys.none { it.trim().equals(name, ignoreCase = true) } }
-                send(token, HttpMethod.Patch, "/items/$id", encode(UpdateItemRequest(levels = kept + changes)))
+            val catalog = ApiJson.decodeFromString<CatalogDto>(get(caller, "/catalog").bodyAsText())
+                .triggers.flatMap { it.triggers }.map { it.lowercase() }.toSet()
+            val unknown = changes.filter { (name, level) -> level > 0 && name.trim().lowercase() !in catalog }.keys
+            val body = encode(UpdateItemRequest(levelChanges = changes))
+            val hint = if (unknown.isEmpty()) emptyList() else {
+                listOf(textContent("Nicht im Katalog, als eigener Trigger eingetragen (Tippfehler?): ${unknown.joinToString()}"))
             }
+            forEachId(a.ids("itemIds")) { send(caller, HttpMethod.Patch, "/items/$it", body) } + hint
         },
         Tool(
             "move_items", "Einen oder mehrere Tracks in einen Ordner verschieben (auch auf dem NAS).", WRITE,
@@ -141,9 +151,9 @@ class McpTools(private val services: Services) {
                 integerList("itemIds", "IDs der Tracks", required = true),
                 text("folder", "Zielordner, leer heißt oberste Ebene", required = true),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val body = encode(UpdateItemRequest(folder = a.requireString("folder")))
-            forEachId(a.ids("itemIds")) { send(token, HttpMethod.Patch, "/items/$it", body) }
+            forEachId(a.ids("itemIds")) { send(caller, HttpMethod.Patch, "/items/$it", body) }
         },
         Tool(
             "set_items_ambient", "Tracks als Ambiente (Hintergrundspur) markieren oder die Markierung entfernen.", WRITE,
@@ -151,23 +161,23 @@ class McpTools(private val services: Services) {
                 integerList("itemIds", "IDs der Tracks", required = true),
                 flag("ambient", "true markiert, false entfernt", required = true),
             ),
-        ) { a, token -> forEachId(a.ids("itemIds")) { toggle(token, a.requireBoolean("ambient"), "/items/$it/ambient") } },
+        ) { a, caller -> forEachId(a.ids("itemIds")) { toggle(caller, a.requireBoolean("ambient"), "/items/$it/ambient") } },
         Tool(
             "set_favorite", "Track zu den Favoriten des eigenen Kontos hinzufügen oder daraus entfernen.", WRITE,
             listOf(integer("itemId", "ID des Tracks", required = true), flag("favorite", "true oder false", required = true)),
-        ) { a, token -> done(toggle(token, a.requireBoolean("favorite"), "/items/${a.requireLong("itemId")}/favorite")) },
+        ) { a, caller -> done(toggle(caller, a.requireBoolean("favorite"), "/items/${a.requireLong("itemId")}/favorite")) },
         Tool(
             "delete_item", "Track mit Datei, eigenem Bild und Metadaten endgültig vom NAS löschen.", DESTRUCTIVE,
             listOf(integer("itemId", "ID des Tracks", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Delete, "/items/${a.requireLong("itemId")}")) },
-        Tool("list_tags", "Verwendete Trigger mit Anzahl der Tracks.", READ, emptyList()) { _, token -> json(get(token, "/tags")) },
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/items/${a.requireLong("itemId")}")) },
+        Tool("list_tags", "Verwendete Trigger mit Anzahl der Tracks.", READ, emptyList()) { _, caller -> json(get(caller, "/tags")) },
         Tool(
             "get_catalog", "Alle vorgesehenen Trigger nach Gruppen, dazu erlaubte Icons und Farben für Kategorien.", READ, emptyList(),
-        ) { _, token -> json(get(token, "/catalog")) },
+        ) { _, caller -> json(get(caller, "/catalog")) },
         Tool(
             "scan_library", "Medienordner auf dem NAS jetzt nach neuen, verschobenen und gelöschten Dateien durchsuchen (läuft im Hintergrund).",
             WRITE, emptyList(),
-        ) { _, token -> done(send(token, HttpMethod.Post, "/library/scan")) },
+        ) { _, caller -> done(send(caller, HttpMethod.Post, "/library/scan"), "Scan gestartet, läuft im Hintergrund") },
     )
 
     // --- Anhören, ansehen, hochladen ------------------------------------------------------------
@@ -175,52 +185,66 @@ class McpTools(private val services: Services) {
     private fun media() = listOf(
         Tool(
             "listen_item",
-            "Ausschnitt eines Tracks als Audio (MP3, Stereo) zum direkten Anhören. Für lange Tracks mehrere Stellen anhören.",
+            "Ausschnitt eines Tracks als Audio (MP3, Stereo) zum direkten Anhören. Für lange Tracks mehrere Stellen anhören. " +
+                "Kommt kein Ton an: create_media_link mit startSeconds und durationSeconds.",
             READ,
             listOf(
                 integer("itemId", "ID des Tracks", required = true),
                 number("startSeconds", "Beginn in Sekunden, Standard 0"),
                 number("durationSeconds", "Länge in Sekunden, Standard 180, höchstens 600"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val id = a.requireLong("itemId")
             val start = a.double("startSeconds") ?: 0.0
             val duration = a.double("durationSeconds") ?: DEFAULT_LISTEN_SECONDS
             if (duration <= 0 || duration > MAX_LISTEN_SECONDS) {
                 throw ToolException("durationSeconds muss zwischen 0 und ${MAX_LISTEN_SECONDS.toInt()} liegen")
             }
-            val audio = get(token, "/items/$id/clip", "start" to start, "duration" to duration).bodyAsBytes()
+            val length = ApiJson.decodeFromString<ItemDto>(get(caller, "/items/$id").bodyAsText()).durationSeconds
+            val audio = get(caller, "/items/$id/clip", "start" to start, "duration" to duration).bodyAsBytes()
             listOf(
-                textContent("Track $id ab Sekunde $start, höchstens $duration Sekunden"),
+                textContent(
+                    "Track $id, Sekunde $start bis ${minOf(start + duration, length ?: Double.MAX_VALUE)}" +
+                        (length?.let { " von $it" } ?: ""),
+                ),
                 mediaContent("audio", base64(audio), "audio/mpeg"),
             )
         },
         Tool(
-            "view_item_frames", "Einzelbilder eines Video-Tracks (mp4, mkv, webm, mov, m4v).", READ,
+            "view_item_frames", "Einzelbilder eines Video-Tracks (mp4, mkv, webm, mov, m4v). Importe über import_urls sind reine Audiodateien ohne Bild.", READ,
             listOf(
                 integer("itemId", "ID des Tracks", required = true),
                 numberList("atSeconds", "Zeitpunkte in Sekunden, höchstens $MAX_FRAMES", required = true),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val times = a.doubles("atSeconds")!!
             if (times.isEmpty() || times.size > MAX_FRAMES) throw ToolException("atSeconds braucht 1 bis $MAX_FRAMES Zeitpunkte")
-            times.flatMap { at ->
-                val image = get(token, "/items/${a.requireLong("itemId")}/frame", "at" to at).bodyAsBytes()
-                listOf(textContent("Sekunde $at"), mediaContent("image", base64(image), "image/jpeg"))
+            val errors = mutableListOf<String>()
+            val frames = times.flatMap { at ->
+                try {
+                    val image = get(caller, "/items/${a.requireLong("itemId")}/frame", "at" to at).bodyAsBytes()
+                    listOf(textContent("Sekunde $at"), mediaContent("image", base64(image), "image/jpeg"))
+                } catch (e: ToolException) {
+                    errors += "Sekunde $at: ${e.message}"
+                    emptyList()
+                }
             }
+            if (frames.isEmpty()) throw ToolException(errors.joinToString("\n"))
+            frames + errors.map(::textContent)
         },
         Tool(
             "create_media_link",
-            "Link zum Streamen oder Herunterladen ohne Anmeldung, eine Stunde gültig, mit Range-Requests. Ohne Zeitangaben die Originaldatei, sonst ein MP3-Ausschnitt.",
+            "Link zum Streamen oder Herunterladen ohne Anmeldung, eine Stunde gültig. Ohne Zeitangaben die Originaldatei (mit Range-Requests), sonst ein MP3-Ausschnitt. " +
+                "Zum Analysieren den Ausschnitt nehmen: Originale können lang sein oder ein Format haben, das Audio-Modelle nicht lesen (flac, opus, mkv).",
             READ,
             listOf(
                 integer("itemId", "ID des Tracks", required = true),
                 number("startSeconds", "Beginn des Ausschnitts in Sekunden"),
                 number("durationSeconds", "Länge des Ausschnitts in Sekunden, höchstens 1200"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val request = MediaLinkRequest(a.double("startSeconds"), a.double("durationSeconds"))
-            json(send(token, HttpMethod.Post, "/items/${a.requireLong("itemId")}/link", encode(request)))
+            json(send(caller, HttpMethod.Post, "/items/${a.requireLong("itemId")}/link", encode(request)))
         },
         Tool(
             "get_image", "Bild ansehen: Cover eines Tracks oder Ordners, Bild einer Kategorie, Profilbild eines Creators.", READ,
@@ -228,13 +252,13 @@ class McpTools(private val services: Services) {
                 text("kind", "Wovon das Bild ist", required = true, values = listOf("item", "folder", "category", "creator")),
                 text("key", "ID des Tracks bzw. der Kategorie, Pfad des Ordners oder Name des Creators", required = true),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val key = a.requireString("key")
             val response = when (a.requireString("kind")) {
-                "item" -> get(token, "/items/${segment(key)}/cover")
-                "folder" -> get(token, "/folders/cover", "path" to key)
-                "category" -> get(token, "/categories/${segment(key)}/image")
-                "creator" -> get(token, "/creators/${segment(key)}/avatar")
+                "item" -> get(caller, "/items/${segment(key)}/cover")
+                "folder" -> get(caller, "/folders/cover", "path" to key)
+                "category" -> get(caller, "/categories/${segment(key)}/image")
+                "creator" -> get(caller, "/creators/${segment(key)}/avatar")
                 else -> throw ToolException("kind muss item, folder, category oder creator sein")
             }
             val type = response.contentType()?.withoutParameters()?.toString() ?: "image/jpeg"
@@ -249,20 +273,21 @@ class McpTools(private val services: Services) {
                 chatFile("file", "Datei aus dem Chat statt dataBase64"),
             ),
             meta = FILE_META,
-        ) { a, token ->
-            val bytes = fileBytes(a, "dataBase64", "file") ?: throw ToolException("dataBase64 oder file angeben")
-            // Über einen eigenen Upload-Link: so gehen alle Angaben (auch Trigger) denselben Weg.
-            val link = ApiJson.decodeFromString<de.axelcypher.asmr.api.LinkDto>(
-                send(token, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest())).bodyAsText(),
+        ) { a, caller ->
+            // Über einen eigenen Upload-Link: so gehen alle Angaben (auch Trigger) denselben Weg, und Rechte
+            // und Name sind geprüft, bevor die Datei geladen wird.
+            val link = ApiJson.decodeFromString<LinkDto>(
+                send(caller, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest())).bodyAsText(),
             )
-            json(send(token, HttpMethod.Put, "/uploads/${link.url.substringAfterLast('/')}", bytes))
+            val bytes = fileBytes(a, "dataBase64", "file") ?: throw ToolException("dataBase64 oder file angeben")
+            json(send(caller, HttpMethod.Put, "/uploads/${link.url.substringAfterLast('/')}", bytes))
         },
         Tool(
             "create_upload_link",
             "Link für eine Datei beliebiger Größe, 6 Stunden gültig, ohne Anmeldung: Inhalt per HTTP PUT in den Body, Antwort ist der neue Track. " +
-                "Über 90 MB in Teilen nacheinander senden: ?offset=<bisher gesendete Bytes>&complete=false, der letzte Teil nur mit offset.",
+                "Über 90 MB in Teilen nacheinander senden: ?offset=<bisher gesendete Bytes>&complete=false, der letzte Teil nur mit offset. Jeder Teil braucht Content-Length.",
             WRITE, uploadParams(),
-        ) { a, token -> json(send(token, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest()))) },
+        ) { a, caller -> json(send(caller, HttpMethod.Post, "/uploads/link", encode(a.uploadRequest()))) },
     )
 
     private fun uploadParams() = listOf(
@@ -288,13 +313,13 @@ class McpTools(private val services: Services) {
             "Clips über den Downloader (yt-dlp: YouTube und viele andere Seiten) in die Bibliothek laden. Läuft im Hintergrund nacheinander; Stand mit get_import.",
             WRITE,
             listOf(textList("urls", "http(s)-Adressen einzelner Clips, höchstens 50", required = true)),
-        ) { a, token ->
+        ) { a, caller ->
             val urls = a.strings("urls")!!
             if (urls.isEmpty() || urls.size > 50) throw ToolException("urls braucht 1 bis 50 Adressen")
             val lines = urls.map { url ->
                 try {
                     val job = ApiJson.decodeFromString<ImportJobDto>(
-                        send(token, HttpMethod.Post, "/imports", encode(ImportRequest(url))).bodyAsText(),
+                        send(caller, HttpMethod.Post, "/imports", encode(ImportRequest(url))).bodyAsText(),
                     )
                     "Import ${job.id} (${job.status}): $url"
                 } catch (e: ToolException) {
@@ -304,11 +329,11 @@ class McpTools(private val services: Services) {
             if (lines.all { it.startsWith("FEHLER") }) throw ToolException(lines.joinToString("\n"))
             listOf(textContent(lines.joinToString("\n")))
         },
-        Tool("list_imports", "Die letzten 50 Importe mit Status und Fehlern.", READ, emptyList()) { _, token -> json(get(token, "/imports")) },
+        Tool("list_imports", "Die letzten 50 Importe mit Status und Fehlern.", READ, emptyList()) { _, caller -> json(get(caller, "/imports")) },
         Tool(
             "get_import", "Status eines Imports; bei DONE steht in itemId der Track (auch, wenn es ihn schon gab).", READ,
             listOf(integer("importId", "ID des Imports", required = true)),
-        ) { a, token -> json(get(token, "/imports/${a.requireLong("importId")}")) },
+        ) { a, caller -> json(get(caller, "/imports/${a.requireLong("importId")}")) },
     )
 
     // --- Ordner und Zugriff ---------------------------------------------------------------------
@@ -317,46 +342,55 @@ class McpTools(private val services: Services) {
         Tool(
             "list_folder", "Unterordner und Tracks eines Ordners.", READ,
             listOf(text("path", "Pfad, leer heißt oberste Ebene")),
-        ) { a, token -> json(get(token, "/folders", "path" to a.string("path").orEmpty())) },
-        Tool("list_all_folders", "Alle Ordnerpfade der Bibliothek.", READ, emptyList()) { _, token -> json(get(token, "/folders/all")) },
+        ) { a, caller -> json(get(caller, "/folders", "path" to a.string("path").orEmpty())) },
+        Tool("list_all_folders", "Alle Ordnerpfade der Bibliothek.", READ, emptyList()) { _, caller -> json(get(caller, "/folders/all")) },
         Tool(
             "create_folder", "Ordner anlegen, auch verschachtelt.", WRITE,
             listOf(text("path", "Pfad, z.B. Creator/Roleplays", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Post, "/folders", encode(de.axelcypher.asmr.api.CreateFolderRequest(a.requireString("path"))))) },
+        ) { a, caller -> done(send(caller, HttpMethod.Post, "/folders", encode(de.axelcypher.asmr.api.CreateFolderRequest(a.requireString("path"))))) },
         Tool(
             "set_folder_ambient", "Alle Tracks eines Ordners als Ambiente führen oder das aufheben.", WRITE,
             listOf(text("path", "Pfad des Ordners", required = true), flag("ambient", "true oder false", required = true)),
-        ) { a, token -> done(toggle(token, a.requireBoolean("ambient"), "/folders/ambient", "path" to a.requireString("path"))) },
+        ) { a, caller -> done(toggle(caller, a.requireBoolean("ambient"), "/folders/ambient", "path" to a.requireString("path"))) },
         Tool(
             "get_access", "Zugriffsregeln der Ordner, dazu bekannte SSO-Gruppen und Benutzer.", READ, emptyList(),
-        ) { _, token -> json(get(token, "/admin/access")) },
+        ) { _, caller -> json(get(caller, "/admin/access")) },
         Tool(
             "set_folder_access",
-            "Ordner samt Unterordnern auf SSO-Gruppen und Benutzer einschränken; ersetzt die bisherige Regel. Admins sehen immer alles.",
+            "Ordner samt Unterordnern auf SSO-Gruppen und Benutzer einschränken; ersetzt die bisherige Regel. Admins sehen immer alles; ohne Gruppen und Benutzer sehen ihn nur Admins.",
             WRITE,
             listOf(
                 text("path", "Pfad des Ordners", required = true),
                 textList("groups", "SSO-Gruppen mit Zugriff"),
                 integerList("userIds", "IDs der Benutzer mit Zugriff"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val rule = FolderAccessDto(a.requireString("path"), a.strings("groups").orEmpty(), a.longs("userIds").orEmpty())
-            done(send(token, HttpMethod.Put, "/admin/access", encode(rule)))
+            val access = ApiJson.decodeFromString<AccessOverviewDto>(get(caller, "/admin/access").bodyAsText())
+            val unknown = rule.userIds - access.users.map { it.id }.toSet()
+            if (unknown.isNotEmpty()) throw ToolException("Benutzer nicht gefunden: ${unknown.joinToString()}")
+            val hint = (rule.groups - access.groups.toSet()).takeIf { it.isNotEmpty() }
+                ?.let { " Noch bei keinem Benutzer gesehen (Tippfehler?): ${it.joinToString()}." }.orEmpty()
+            val allowed = (rule.groups.map { "Gruppe $it" } + access.users.filter { it.id in rule.userIds }.map { it.username })
+            done(
+                send(caller, HttpMethod.Put, "/admin/access", encode(rule)),
+                "${rule.path} sehen jetzt nur noch: ${(listOf("Admins") + allowed).joinToString()}.$hint",
+            )
         },
         Tool(
             "remove_folder_access", "Einschränkung eines Ordners aufheben: danach sehen ihn alle Benutzer.", DESTRUCTIVE,
             listOf(text("path", "Pfad des Ordners", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Delete, "/admin/access", null, "path" to a.requireString("path"))) },
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/admin/access", null, "path" to a.requireString("path"))) },
     )
 
     // --- Kategorien und Ambiente ----------------------------------------------------------------
 
     private fun categories() = listOf(
-        Tool("list_categories", "Alle Kategorien und Ambiente-Kategorien.", READ, emptyList()) { _, token -> json(get(token, "/categories")) },
+        Tool("list_categories", "Alle Kategorien und Ambiente-Kategorien.", READ, emptyList()) { _, caller -> json(get(caller, "/categories")) },
         Tool(
             "get_category", "Kategorie mit zugeordneten Ordnern und einzeln zugeordneten Tracks.", READ,
             listOf(integer("categoryId", "ID der Kategorie", required = true)),
-        ) { a, token -> json(get(token, "/categories/${a.requireLong("categoryId")}")) },
+        ) { a, caller -> json(get(caller, "/categories/${a.requireLong("categoryId")}")) },
         Tool(
             "create_category", "Kategorie anlegen. Icons und Farben stehen in get_catalog.", WRITE,
             listOf(
@@ -365,11 +399,11 @@ class McpTools(private val services: Services) {
                 text("color", "Farbe als #RRGGBB", required = true),
                 flag("isAmbient", "true für die Ambiente-Reihe, Standard false"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val request = CategoryRequest(
                 a.requireString("name"), a.requireString("icon"), a.requireString("color"), a.boolean("isAmbient") ?: false,
             )
-            json(send(token, HttpMethod.Post, "/categories", encode(request)))
+            json(send(caller, HttpMethod.Post, "/categories", encode(request)))
         },
         Tool(
             "update_category", "Name, Icon, Farbe oder Art einer Kategorie ändern; nicht Angegebenes bleibt.", WRITE,
@@ -380,23 +414,23 @@ class McpTools(private val services: Services) {
                 text("color", "Farbe als #RRGGBB"),
                 flag("isAmbient", "true für die Ambiente-Reihe"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val path = "/categories/${a.requireLong("categoryId")}"
-            val old: CategoryDto = ApiJson.decodeFromString<CategoryDetailDto>(get(token, path).bodyAsText()).category
+            val old: CategoryDto = ApiJson.decodeFromString<CategoryDetailDto>(get(caller, path).bodyAsText()).category
             val request = CategoryRequest(
                 a.string("name") ?: old.name, a.string("icon") ?: old.icon, a.string("color") ?: old.color,
                 a.boolean("isAmbient") ?: old.isAmbient,
             )
-            done(send(token, HttpMethod.Patch, path, encode(request)))
+            done(send(caller, HttpMethod.Patch, path, encode(request)))
         },
         Tool(
             "delete_category", "Kategorie löschen; die Tracks bleiben.", DESTRUCTIVE,
             listOf(integer("categoryId", "ID der Kategorie", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Delete, "/categories/${a.requireLong("categoryId")}")) },
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/categories/${a.requireLong("categoryId")}")) },
         Tool(
             "reorder_categories", "Reihenfolge der Kategorien in der App; nicht genannte behalten ihren Platz.", WRITE,
             listOf(integerList("categoryIds", "IDs in neuer Reihenfolge", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Put, "/categories/order", encode(OrderRequest(a.longs("categoryIds")!!)))) },
+        ) { a, caller -> done(send(caller, HttpMethod.Put, "/categories/order", encode(OrderRequest(a.longs("categoryIds")!!)))) },
         Tool(
             "set_category_items", "Tracks einer Kategorie zuordnen oder daraus entfernen.", WRITE,
             listOf(
@@ -404,12 +438,12 @@ class McpTools(private val services: Services) {
                 integerList("itemIds", "IDs der Tracks", required = true),
                 flag("member", "true ordnet zu, false entfernt", required = true),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val category = a.requireLong("categoryId")
             forEachId(a.ids("itemIds")) {
                 // Die Route prüft nur die Kategorie; ein unbekannter Track soll hier als solcher auffallen.
-                get(token, "/items/$it")
-                toggle(token, a.requireBoolean("member"), "/categories/$category/items/$it")
+                get(caller, "/items/$it")
+                toggle(caller, a.requireBoolean("member"), "/categories/$category/items/$it")
             }
         },
         Tool(
@@ -419,17 +453,17 @@ class McpTools(private val services: Services) {
                 text("path", "Pfad des Ordners", required = true),
                 flag("member", "true ordnet zu, false entfernt", required = true),
             ),
-        ) { a, token ->
-            done(toggle(token, a.requireBoolean("member"), "/categories/${a.requireLong("categoryId")}/folders", "path" to a.requireString("path")))
+        ) { a, caller ->
+            done(toggle(caller, a.requireBoolean("member"), "/categories/${a.requireLong("categoryId")}/folders", "path" to a.requireString("path")))
         },
         Tool(
             "set_category_image", "Eigenes Bild einer Kategorie setzen (JPEG oder PNG).", WRITE,
             listOf(integer("categoryId", "ID der Kategorie", required = true)) + imageParams(), meta = IMAGE_META,
-        ) { a, token -> done(send(token, HttpMethod.Put, "/categories/${a.requireLong("categoryId")}/image", a.image())) },
+        ) { a, caller -> done(send(caller, HttpMethod.Put, "/categories/${a.requireLong("categoryId")}/image", a.image())) },
         Tool(
             "remove_category_image", "Eigenes Bild einer Kategorie entfernen.", DESTRUCTIVE,
             listOf(integer("categoryId", "ID der Kategorie", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Delete, "/categories/${a.requireLong("categoryId")}/image")) },
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/categories/${a.requireLong("categoryId")}/image")) },
     )
 
     // --- Bewertungsmatrix -----------------------------------------------------------------------
@@ -437,30 +471,30 @@ class McpTools(private val services: Services) {
     private fun matrix() = listOf(
         Tool(
             "get_trigger_matrix", "Gruppen und Trigger der Bewertungsmatrix mit IDs und Anzahl der Tracks.", READ, emptyList(),
-        ) { _, token -> json(get(token, "/admin/triggers")) },
+        ) { _, caller -> json(get(caller, "/admin/triggers")) },
         Tool(
             "create_trigger_group", "Gruppe in der Bewertungsmatrix anlegen.", WRITE,
             listOf(text("name", "Name der Gruppe", required = true)),
-        ) { a, token -> json(send(token, HttpMethod.Post, "/admin/triggers/groups", encode(NameRequest(a.requireString("name"))))) },
+        ) { a, caller -> json(send(caller, HttpMethod.Post, "/admin/triggers/groups", encode(NameRequest(a.requireString("name"))))) },
         Tool(
             "rename_trigger_group", "Gruppe umbenennen.", WRITE,
             listOf(integer("groupId", "ID der Gruppe", required = true), text("name", "Neuer Name", required = true)),
-        ) { a, token ->
-            done(send(token, HttpMethod.Patch, "/admin/triggers/groups/${a.requireLong("groupId")}", encode(NameRequest(a.requireString("name")))))
+        ) { a, caller ->
+            done(send(caller, HttpMethod.Patch, "/admin/triggers/groups/${a.requireLong("groupId")}", encode(NameRequest(a.requireString("name")))))
         },
         Tool(
             "delete_trigger_group", "Gruppe mit ihren Triggern aus der Matrix löschen; die Werte an den Tracks bleiben.", DESTRUCTIVE,
             listOf(integer("groupId", "ID der Gruppe", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Delete, "/admin/triggers/groups/${a.requireLong("groupId")}")) },
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/admin/triggers/groups/${a.requireLong("groupId")}")) },
         Tool(
             "reorder_trigger_groups", "Reihenfolge der Gruppen festlegen.", WRITE,
             listOf(integerList("groupIds", "Alle Gruppen-IDs in neuer Reihenfolge", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Put, "/admin/triggers/groups/order", encode(OrderRequest(a.longs("groupIds")!!)))) },
+        ) { a, caller -> done(send(caller, HttpMethod.Put, "/admin/triggers/groups/order", encode(OrderRequest(a.longs("groupIds")!!)))) },
         Tool(
             "create_trigger", "Neuen Trigger in der Matrix anlegen.", WRITE,
             listOf(integer("groupId", "ID der Gruppe", required = true), text("name", "Name", required = true)),
-        ) { a, token ->
-            json(send(token, HttpMethod.Post, "/admin/triggers", encode(TriggerRequest(a.requireString("name"), a.requireLong("groupId")))))
+        ) { a, caller ->
+            json(send(caller, HttpMethod.Post, "/admin/triggers", encode(TriggerRequest(a.requireString("name"), a.requireLong("groupId")))))
         },
         Tool(
             "update_trigger", "Trigger umbenennen (gilt dann in allen Tracks) oder in eine andere Gruppe verschieben.", WRITE,
@@ -469,9 +503,9 @@ class McpTools(private val services: Services) {
                 text("name", "Neuer Name"),
                 integer("groupId", "ID der neuen Gruppe"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val request = TriggerRequest(a.string("name"), a.long("groupId"))
-            done(send(token, HttpMethod.Patch, "/admin/triggers/${a.requireLong("triggerId")}", encode(request)))
+            done(send(caller, HttpMethod.Patch, "/admin/triggers/${a.requireLong("triggerId")}", encode(request)))
         },
         Tool(
             "delete_trigger", "Trigger aus der Matrix löschen.", DESTRUCTIVE,
@@ -479,59 +513,59 @@ class McpTools(private val services: Services) {
                 integer("triggerId", "ID des Triggers", required = true),
                 flag("purge", "true entfernt die Werte auch aus allen Tracks, sonst bleiben sie dort als eigener Trigger"),
             ),
-        ) { a, token ->
-            done(send(token, HttpMethod.Delete, "/admin/triggers/${a.requireLong("triggerId")}", null, "purge" to (a.boolean("purge") ?: false)))
+        ) { a, caller ->
+            done(send(caller, HttpMethod.Delete, "/admin/triggers/${a.requireLong("triggerId")}", null, "purge" to (a.boolean("purge") ?: false)))
         },
         Tool(
             "reorder_triggers", "Reihenfolge der Trigger einer Gruppe festlegen.", WRITE,
             listOf(integerList("triggerIds", "Alle Trigger-IDs der Gruppe in neuer Reihenfolge", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Put, "/admin/triggers/order", encode(OrderRequest(a.longs("triggerIds")!!)))) },
+        ) { a, caller -> done(send(caller, HttpMethod.Put, "/admin/triggers/order", encode(OrderRequest(a.longs("triggerIds")!!)))) },
     )
 
     // --- Creator --------------------------------------------------------------------------------
 
     private fun creators() = listOf(
-        Tool("list_creators", "Alle Creator mit Anzahl der Tracks.", READ, emptyList()) { _, token -> json(get(token, "/creators")) },
+        Tool("list_creators", "Alle Creator mit Anzahl der Tracks.", READ, emptyList()) { _, caller -> json(get(caller, "/creators")) },
         Tool(
             "get_creator", "Links, Profilbild und Markierung eines Creators.", READ,
             listOf(text("name", "Name des Creators", required = true)),
-        ) { a, token -> json(get(token, "/creators/${segment(a.requireString("name"))}")) },
+        ) { a, caller -> json(get(caller, "/creators/${segment(a.requireString("name"))}")) },
         Tool(
             "set_creator_links", "Links eines Creators ersetzen (YouTube, Patreon, Fansly …).", WRITE,
             listOf(text("name", "Name des Creators", required = true), textList("links", "Alle Adressen, leer entfernt sie", required = true)),
-        ) { a, token ->
-            json(send(token, HttpMethod.Put, "/creators/${segment(a.requireString("name"))}", encode(UpdateCreatorRequest(a.strings("links")!!))))
+        ) { a, caller ->
+            json(send(caller, HttpMethod.Put, "/creators/${segment(a.requireString("name"))}", encode(UpdateCreatorRequest(a.strings("links")!!))))
         },
         Tool(
             "mark_creator", "Creator in der ASMRtists-Reihe der App zeigen oder daraus entfernen.", WRITE,
             listOf(text("name", "Name des Creators", required = true), flag("marked", "true oder false", required = true)),
-        ) { a, token -> json(toggle(token, a.requireBoolean("marked"), "/creators/${segment(a.requireString("name"))}/marked")) },
+        ) { a, caller -> json(toggle(caller, a.requireBoolean("marked"), "/creators/${segment(a.requireString("name"))}/marked")) },
         Tool(
             "set_creator_avatar", "Profilbild eines Creators setzen (JPEG oder PNG).", WRITE,
             listOf(text("name", "Name des Creators", required = true)) + imageParams(), meta = IMAGE_META,
-        ) { a, token -> json(send(token, HttpMethod.Put, "/creators/${segment(a.requireString("name"))}/avatar", a.image())) },
+        ) { a, caller -> json(send(caller, HttpMethod.Put, "/creators/${segment(a.requireString("name"))}/avatar", a.image())) },
         Tool(
             "fetch_creator_avatar", "Profilbild vom hinterlegten YouTube-Kanal holen.", WRITE,
             listOf(text("name", "Name des Creators", required = true)),
-        ) { a, token -> json(send(token, HttpMethod.Post, "/creators/${segment(a.requireString("name"))}/avatar/fetch")) },
+        ) { a, caller -> json(send(caller, HttpMethod.Post, "/creators/${segment(a.requireString("name"))}/avatar/fetch")) },
     )
 
     // --- Playlists ------------------------------------------------------------------------------
 
     private fun playlists() = listOf(
-        Tool("list_playlists", "Eigene und geteilte Playlists.", READ, emptyList()) { _, token -> json(get(token, "/playlists")) },
+        Tool("list_playlists", "Eigene und geteilte Playlists.", READ, emptyList()) { _, caller -> json(get(caller, "/playlists")) },
         Tool(
             "get_playlist", "Playlist mit ihren Tracks.", READ,
             listOf(integer("playlistId", "ID der Playlist", required = true)),
-        ) { a, token -> json(get(token, "/playlists/${a.requireLong("playlistId")}")) },
+        ) { a, caller -> json(get(caller, "/playlists/${a.requireLong("playlistId")}")) },
         Tool(
             "create_playlist", "Playlist anlegen. Sie gehört dem eigenen Konto; andere sehen sie nur mit shared.", WRITE,
             listOf(text("name", "Name", required = true), flag("shared", "Für alle Benutzer sichtbar, Standard false")),
-        ) { a, token ->
-            val created = send(token, HttpMethod.Post, "/playlists", encode(PlaylistRequest(a.requireString("name")))).bodyAsText()
+        ) { a, caller ->
+            val created = send(caller, HttpMethod.Post, "/playlists", encode(PlaylistRequest(a.requireString("name")))).bodyAsText()
             val id = ApiJson.decodeFromString<de.axelcypher.asmr.api.PlaylistDto>(created).id
-            if (a.boolean("shared") == true) send(token, HttpMethod.Patch, "/playlists/$id", encode(PlaylistRequest(shared = true)))
-            json(get(token, "/playlists/$id"))
+            if (a.boolean("shared") == true) send(caller, HttpMethod.Patch, "/playlists/$id", encode(PlaylistRequest(shared = true)))
+            json(get(caller, "/playlists/$id"))
         },
         Tool(
             "update_playlist", "Eigene Playlist umbenennen oder teilen.", WRITE,
@@ -540,9 +574,9 @@ class McpTools(private val services: Services) {
                 text("name", "Neuer Name"),
                 flag("shared", "Für alle Benutzer sichtbar"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val request = PlaylistRequest(a.string("name"), a.boolean("shared"))
-            done(send(token, HttpMethod.Patch, "/playlists/${a.requireLong("playlistId")}", encode(request)))
+            done(send(caller, HttpMethod.Patch, "/playlists/${a.requireLong("playlistId")}", encode(request)))
         },
         Tool(
             "set_playlist_items", "Tracks an eine eigene Playlist anhängen oder daraus entfernen.", WRITE,
@@ -551,20 +585,20 @@ class McpTools(private val services: Services) {
                 integerList("itemIds", "IDs der Tracks", required = true),
                 flag("member", "true fügt hinzu, false entfernt", required = true),
             ),
-        ) { a, token ->
-            forEachId(a.ids("itemIds")) { toggle(token, a.requireBoolean("member"), "/playlists/${a.requireLong("playlistId")}/items/$it") }
+        ) { a, caller ->
+            forEachId(a.ids("itemIds")) { toggle(caller, a.requireBoolean("member"), "/playlists/${a.requireLong("playlistId")}/items/$it") }
         },
         Tool(
             "delete_playlist", "Eigene Playlist löschen; die Tracks bleiben.", DESTRUCTIVE,
             listOf(integer("playlistId", "ID der Playlist", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Delete, "/playlists/${a.requireLong("playlistId")}")) },
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/playlists/${a.requireLong("playlistId")}")) },
     )
 
     // --- Benutzer -------------------------------------------------------------------------------
 
     private fun users() = listOf(
-        Tool("get_me", "Konto, mit dem dieser Zugang arbeitet.", READ, emptyList()) { _, token -> json(get(token, "/me")) },
-        Tool("list_users", "Alle Benutzer mit Rolle und SSO-Gruppen.", READ, emptyList()) { _, token -> json(get(token, "/users")) },
+        Tool("get_me", "Konto, mit dem dieser Zugang arbeitet.", READ, emptyList()) { _, caller -> json(get(caller, "/me")) },
+        Tool("list_users", "Alle Benutzer mit Rolle und SSO-Gruppen.", READ, emptyList()) { _, caller -> json(get(caller, "/users")) },
         Tool(
             "create_user", "Benutzer mit Passwort anlegen.", WRITE,
             listOf(
@@ -572,11 +606,11 @@ class McpTools(private val services: Services) {
                 text("password", "Passwort, mindestens 10 Zeichen", required = true),
                 flag("isAdmin", "Admin-Rechte, Standard false"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val request = de.axelcypher.asmr.api.CreateUserRequest(
                 a.requireString("username"), a.requireString("password"), a.boolean("isAdmin") ?: false,
             )
-            json(send(token, HttpMethod.Post, "/users", encode(request)))
+            json(send(caller, HttpMethod.Post, "/users", encode(request)))
         },
         Tool(
             "update_user", "Admin-Rolle eines Benutzers ändern oder sein Passwort neu setzen.", DESTRUCTIVE,
@@ -585,28 +619,28 @@ class McpTools(private val services: Services) {
                 flag("isAdmin", "Admin-Rechte"),
                 text("password", "Neues Passwort, mindestens 10 Zeichen"),
             ),
-        ) { a, token ->
+        ) { a, caller ->
             val request = UpdateUserRequest(a.boolean("isAdmin"), a.string("password"))
-            json(send(token, HttpMethod.Patch, "/users/${a.requireLong("userId")}", encode(request)))
+            json(send(caller, HttpMethod.Patch, "/users/${a.requireLong("userId")}", encode(request)))
         },
         Tool(
             "delete_user", "Benutzer mit seinen Favoriten und Playlists löschen.", DESTRUCTIVE,
             listOf(integer("userId", "ID des Benutzers", required = true)),
-        ) { a, token -> done(send(token, HttpMethod.Delete, "/users/${a.requireLong("userId")}")) },
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/users/${a.requireLong("userId")}")) },
     )
 
     // --- Aufrufe der eigenen API ----------------------------------------------------------------
 
-    private suspend fun get(token: String, path: String, vararg query: Pair<String, Any>) =
-        send(token, HttpMethod.Get, path, null, *query)
+    private suspend fun get(caller: Caller, path: String, vararg query: Pair<String, Any>) =
+        send(caller, HttpMethod.Get, path, null, *query)
 
     /** PUT zum Setzen, DELETE zum Entfernen, wie es alle Zuordnungen der API machen. */
-    private suspend fun toggle(token: String, on: Boolean, path: String, vararg query: Pair<String, Any>) =
-        send(token, if (on) HttpMethod.Put else HttpMethod.Delete, path, null, *query)
+    private suspend fun toggle(caller: Caller, on: Boolean, path: String, vararg query: Pair<String, Any>) =
+        send(caller, if (on) HttpMethod.Put else HttpMethod.Delete, path, null, *query)
 
     /** [body] ist JSON-Text oder ein Dateiinhalt. Ein Fehler der API wird zum Fehler des Tools. */
     private suspend fun send(
-        token: String,
+        caller: Caller,
         method: HttpMethod,
         path: String,
         body: Any? = null,
@@ -616,7 +650,9 @@ class McpTools(private val services: Services) {
         val response = services.selfClient().request {
             url("/api$path" + if (queryString.isEmpty()) "" else "?$queryString")
             this.method = method
-            bearerAuth(token)
+            bearerAuth(caller.token)
+            header(HttpHeaders.XForwardedProto, caller.scheme)
+            header(HttpHeaders.XForwardedHost, caller.host)
             when (body) {
                 null -> Unit
                 is ByteArray -> {
@@ -639,7 +675,7 @@ class McpTools(private val services: Services) {
     private suspend fun json(response: HttpResponse) = listOf(textContent(response.bodyAsText()))
 
     @Suppress("UNUSED_PARAMETER")
-    private fun done(response: HttpResponse) = listOf(textContent("Erledigt"))
+    private fun done(response: HttpResponse, text: String = "Erledigt") = listOf(textContent(text))
 
     private fun Arguments.ids(name: String): List<Long> = longs(name)!!.distinct().also {
         if (it.isEmpty() || it.size > MAX_IDS) throw ToolException("$name braucht 1 bis $MAX_IDS IDs")

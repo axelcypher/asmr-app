@@ -22,6 +22,9 @@ class ToolException(message: String) : Exception(message)
 /** Was ein Tool darf; wird zu den MCP-Annotationen, nach denen Clients und Gateways Rechte vergeben. */
 enum class Effect { READ, WRITE, DESTRUCTIVE }
 
+/** Wer ein Tool aufruft: sein Token und die Adresse, unter der er den Server erreicht. */
+class Caller(val token: String, val scheme: String, val host: String)
+
 class Param(val name: String, val required: Boolean, val schema: JsonObject)
 
 class Tool(
@@ -30,7 +33,7 @@ class Tool(
     private val effect: Effect,
     private val params: List<Param>,
     private val meta: JsonObject? = null,
-    val run: suspend (Arguments, token: String) -> List<JsonObject>,
+    val run: suspend (Arguments, Caller) -> List<JsonObject>,
 ) {
     fun describe(): JsonObject = buildJsonObject {
         put("name", name)
@@ -51,9 +54,16 @@ class Tool(
     /** Vertippte Namen melden, statt sie still zu übergehen. */
     fun checkNames(arguments: JsonObject) {
         val unknown = arguments.keys - params.map { it.name }.toSet()
-        if (unknown.isNotEmpty()) throw ToolException("Unbekannte Parameter: ${unknown.joinToString()}")
+        if (unknown.isNotEmpty()) {
+            throw ToolException("Unbekannte Parameter: ${unknown.joinToString()}. Möglich sind: ${params.joinToString { it.name }}")
+        }
         val missing = params.filter { it.required && (arguments[it.name] ?: JsonNull) is JsonNull }
         if (missing.isNotEmpty()) throw ToolException("Es fehlt: ${missing.joinToString { it.name }}")
+        params.forEach { param ->
+            val allowed = param.schema["enum"] as? JsonArray ?: return@forEach
+            val value = arguments[param.name]?.takeUnless { it is JsonNull } ?: return@forEach
+            if (value !in allowed) throw ToolException("${param.name} muss einer dieser Werte sein: ${allowed.joinToString { (it as JsonPrimitive).content }}")
+        }
     }
 }
 
