@@ -76,6 +76,8 @@ data class ItemDto(
     /** Jemand hat die Trigger bestätigt oder geändert; sonst stammen sie nur aus der Erkennung. */
     val isRated: Boolean = false,
     val isVideo: Boolean = false,
+    /** Das Cover gehört nur diesem Track; sonst stammt es von Ordner, Vorschaubild oder Creator. */
+    val hasOwnCover: Boolean = false,
 )
 
 @Serializable
@@ -260,6 +262,8 @@ data class HomeDto(
     val categories: List<CategoryDto>,
     /** Ambiente-Kategorien, als Kacheln in der Ambiente-Reihe. */
     val ambientCategories: List<CategoryDto> = emptyList(),
+    /** Steigt, sobald sich ein Cover oder Profilbild ändert; gehört an deren URL. 0 bei älteren Servern. */
+    val imageVersion: Long = 0,
 )
 
 /** Icons, aus denen der Admin für Kategorien wählt (Pfade liegen in der App). */

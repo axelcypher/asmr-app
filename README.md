@@ -32,7 +32,8 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   Admins legen Ordner an und verschieben Tracks. Neue Dateien findet ein Scan (beim Start, alle 30 min,
   per Knopf im Profil).
 - **Cover:** Bild mit dem Namen des Tracks, sonst `cover.*`/`folder.*` im Ordner, sonst (bei Videos)
-  ein Vorschaubild, sonst das Profilbild des Creators.
+  ein Vorschaubild, sonst das Profilbild des Creators. Ein eigenes Bild je Track setzen Admins in der
+  Weboberfläche oder per `PUT /api/items/{id}/cover` (Bild im Body).
 - **Metadaten-Datei:** Titel, Creator und Bewertung stehen in `<name>.asmr.json` neben dem Track.
   Die App ändert nur diese Datei, nie den Dateinamen; der Scan liest sie, auch nach Datenbankverlust.
 - **Bewertungsmatrix:** pro Track Stärke 0–10 je Trigger (Kisses, Talking, Licking, Scratching …);
@@ -77,6 +78,8 @@ was die Weboberfläche kann, und rufen dafür dieselbe API mit denselben Rechten
   Originaldatei (mit Range-Requests) oder einen Ausschnitt, eine Stunde gültig.
 - **Hochladen:** `upload_clip` (Base64 oder Datei aus dem Chat) und `create_upload_link` für große Dateien,
   auch in Teilen. Vorhandene Dateien werden nie überschrieben.
+- **Bilder:** `set_item_cover`, `set_creator_avatar` und `set_category_image` nehmen eine öffentliche
+  Bildadresse, Base64 oder eine Datei aus dem Chat, `set_item_cover` auch ein Einzelbild des Videos.
 - **Klassifizieren:** `set_triggers` für mehrere Tracks auf einmal, Beschreibung des Inhalts (steht auch in
   der Metadaten-Datei), Filter `untagged` für Tracks ohne Trigger und `unrated` für alles, was noch niemand bewertet hat
   (jede Änderung der Trigger in App, Weboberfläche oder per Tool gilt als Bewertung).

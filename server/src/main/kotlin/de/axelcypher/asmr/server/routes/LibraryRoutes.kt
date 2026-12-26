@@ -26,16 +26,22 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import de.axelcypher.asmr.server.library.MAX_IMAGE_PIXELS
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readBytes
+import kotlin.io.path.writeBytes
 
 fun Route.libraryRoutes(services: Services) {
     route("/folders") {
@@ -209,24 +215,105 @@ private suspend fun folderCover(services: Services, path: String): String? =
 private fun avatarFileName(name: String) = "${sha256Hex(name.lowercase()).take(24)}.jpg"
 
 /** Prüft und verkleinert das Bild, speichert es als JPEG im Bilderordner und liefert den gespeicherten Pfad. */
-internal suspend fun saveImage(services: Services, fileName: String, bytes: ByteArray): String = withContext(Dispatchers.IO) {
-    val image = runCatching { ImageIO.read(ByteArrayInputStream(bytes)) }.getOrNull()
-        ?: throw ApiException(HttpStatusCode.BadRequest, "Kein lesbares Bild")
-    val scale = minOf(1.0, AVATAR_SIZE.toDouble() / maxOf(image.width, image.height))
+internal suspend fun saveImage(services: Services, fileName: String, bytes: ByteArray): String {
+    val jpeg = toJpeg(services, bytes, AVATAR_SIZE)
+    withContext(Dispatchers.IO) { services.avatarDir.createDirectories().resolve(fileName).writeBytes(jpeg) }
+    services.scanner.imagesChanged()
+    return Services.AVATAR_PREFIX + fileName
+}
+
+/** Liest JPEG, PNG, GIF, BMP oder WebP und liefert ein JPEG mit höchstens [maxSize] Pixeln Kantenlänge. */
+internal suspend fun toJpeg(services: Services, bytes: ByteArray, maxSize: Int): ByteArray =
+    imageSlots.withPermit { withContext(Dispatchers.IO) { convert(services, bytes, maxSize) } }
+
+private suspend fun convert(services: Services, bytes: ByteArray, maxSize: Int): ByteArray {
+    // Java kennt kein WebP, viele Webseiten liefern aber nur das.
+    val isWebp = bytes.size > 12 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(bytes, 8, 4, Charsets.ISO_8859_1) == "WEBP"
+    val readable = if (isWebp) webpToPng(services, bytes) else bytes
+    val image = readable?.let { readImage(it, maxSize) } ?: throw ApiException(HttpStatusCode.BadRequest, "Kein lesbares Bild (JPEG, PNG oder WebP, höchstens 50 Megapixel)")
+    val turn = if (isWebp) Turn.NONE else jpegTurn(bytes)
+    val scale = minOf(1.0, maxSize.toDouble() / maxOf(image.width, image.height))
     val width = (image.width * scale).toInt().coerceAtLeast(1)
     val height = (image.height * scale).toInt().coerceAtLeast(1)
     // JPEG kennt keine Transparenz: auf RGB zeichnen.
-    val rgb = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    val rgb = if (turn.quarters % 2 == 0) BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    else BufferedImage(height, width, BufferedImage.TYPE_INT_RGB)
     rgb.createGraphics().apply {
         setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        translate(rgb.width / 2.0, rgb.height / 2.0)
+        rotate(turn.quarters * Math.PI / 2)
+        if (turn.mirrored) scale(-1.0, 1.0)
+        translate(-width / 2.0, -height / 2.0)
         drawImage(image, 0, 0, width, height, java.awt.Color.BLACK, null)
         dispose()
     }
-    val target: Path = services.avatarDir.createDirectories().resolve(fileName)
-    ImageIO.write(rgb, "jpg", target.toFile())
-    Services.AVATAR_PREFIX + fileName
+    return ByteArrayOutputStream().also { ImageIO.write(rgb, "jpg", it) }.toByteArray()
 }
 
+/** Vierteldrehungen im Uhrzeigersinn, nach dem Spiegeln an der Senkrechten. */
+private class Turn(val quarters: Int, val mirrored: Boolean) {
+    companion object {
+        val NONE = Turn(0, false)
+    }
+}
+
+/** Handys speichern Hochkantfotos quer und vermerken die Drehung nur in den EXIF-Daten, die ImageIO nicht beachtet. */
+private fun jpegTurn(bytes: ByteArray): Turn = when (runCatching { exifOrientation(bytes) }.getOrNull()) {
+    2 -> Turn(0, true)
+    3 -> Turn(2, false)
+    4 -> Turn(2, true)
+    5 -> Turn(3, true)
+    6 -> Turn(1, false)
+    7 -> Turn(1, true)
+    8 -> Turn(3, false)
+    else -> Turn.NONE
+}
+
+private fun exifOrientation(bytes: ByteArray): Int? {
+    val data = ByteBuffer.wrap(bytes)
+    if (data.getShort(0) != 0xFFD8.toShort()) return null
+    var segment = 2
+    while (true) {
+        val marker = data.getShort(segment).toInt() and 0xFFFF
+        if (marker !in 0xFFE0..0xFFEF && marker != 0xFFFE) return null
+        if (marker == 0xFFE1 && String(bytes, segment + 4, 4, Charsets.ISO_8859_1) == "Exif") break
+        segment += 2 + (data.getShort(segment + 2).toInt() and 0xFFFF)
+    }
+    val tiff = segment + 10
+    data.order(if (bytes[tiff] == 'I'.code.toByte()) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+    val directory = tiff + data.getInt(tiff + 4)
+    return (0 until data.getShort(directory)).map { directory + 2 + it * 12 }
+        .firstOrNull { data.getShort(it) == 0x0112.toShort() }
+        ?.let { data.getShort(it + 8).toInt() }
+}
+
+private suspend fun webpToPng(services: Services, bytes: ByteArray): ByteArray? {
+    val temp = Files.createTempFile("asmr-image", ".webp")
+    try {
+        temp.writeBytes(bytes)
+        return services.extractor.webpToPng(temp)
+    } finally {
+        Files.deleteIfExists(temp)
+    }
+}
+
+/** null, wenn es kein Bild ist; prüft die Maße vor dem Entpacken und überspringt Pixel, die [maxSize] nicht braucht. */
+private fun readImage(bytes: ByteArray, maxSize: Int): BufferedImage? = ImageIO.createImageInputStream(ByteArrayInputStream(bytes)).use { stream ->
+    val reader = ImageIO.getImageReaders(stream).asSequence().firstOrNull() ?: return null
+    try {
+        reader.input = stream
+        val pixels = runCatching { reader.getWidth(0).toLong() * reader.getHeight(0) }.getOrNull() ?: return null
+        if (pixels > MAX_IMAGE_PIXELS) throw ApiException(HttpStatusCode.BadRequest, "Bild zu groß (höchstens 50 Megapixel)")
+        val step = (maxOf(reader.getWidth(0), reader.getHeight(0)) / (maxSize * 3 / 2)).coerceAtLeast(1)
+        val param = reader.defaultReadParam.apply { setSourceSubsampling(step, step, 0, 0) }
+        runCatching { reader.read(0, param) }.getOrNull()
+    } finally {
+        reader.dispose()
+    }
+}
+
+/** Ein entpacktes Bild kann über 100 MB belegen. */
+private val imageSlots = Semaphore(2)
 private const val AVATAR_SIZE = 512
 
 internal fun cleanFolder(path: String) =

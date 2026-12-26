@@ -358,13 +358,14 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
 
     private fun ResultSet.toItem(): ItemDto {
         val audioPath = getString("audio_path")
+        val coverPath = getString("cover_path")
         return ItemDto(
             id = getLong("id"),
             title = getString("title"),
             creator = getString("creator"),
             durationSeconds = getDoubleOrNull("duration_seconds"),
             tags = emptyList(),
-            hasCover = getString("cover_path") != null || getString("avatar_path") != null,
+            hasCover = coverPath != null || getString("avatar_path") != null,
             isFavorite = getLongOrNull("fav_item") != null,
             sourceUrl = getString("source_url"),
             addedAt = getLong("added_at"),
@@ -372,6 +373,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             isAmbient = getInt("is_ambient") == 1,
             isRated = getInt("is_rated") == 1,
             isVideo = isVideo(audioPath),
+            hasOwnCover = coverPath != null && coverPath.substringBeforeLast('.') == audioPath.substringBeforeLast('.'),
         )
     }
 

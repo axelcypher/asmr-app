@@ -56,7 +56,7 @@ data class LibraryUiState(
     /** Für den Verschieben-Dialog. */
     val allFolders: List<String> = emptyList(),
     /** Zählt hoch, wenn sich Bilder geändert haben; hängt als Parameter an Cover-URLs. */
-    val imageVersion: Int = 0,
+    val imageVersion: Long = 0,
     /** Server nicht erreichbar: die Oberfläche bietet die heruntergeladenen Tracks an. */
     val offline: Boolean = false,
     /** Startseite (Übersicht). */
@@ -191,7 +191,13 @@ class LibraryViewModel(
 
     fun loadHome() = action(null) {
         val home = client.home()
-        _state.update { it.copy(home = home, playlists = home.playlists, categories = home.categories) }
+        _state.update {
+            it.copy(
+                home = home, playlists = home.playlists, categories = home.categories,
+                // Bilder ändern sich auch außerhalb der App (Weboberfläche, Agenten).
+                imageVersion = maxOf(it.imageVersion, home.imageVersion),
+            )
+        }
         runCatching { client.catalog() }.getOrNull()?.let { catalog ->
             _state.update { it.copy(triggerCatalog = catalog.triggers.map { group -> group.name to group.triggers }) }
         }

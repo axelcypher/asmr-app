@@ -28,6 +28,8 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
@@ -72,6 +74,17 @@ class LibraryScanner(
 ) {
     private val log = LoggerFactory.getLogger(LibraryScanner::class.java)
     private val running = Mutex()
+    private val imageStamp = AtomicLong(System.currentTimeMillis())
+
+    /** Steigt mit jeder Änderung an einem Bild; die App hängt den Wert an Bild-URLs, um ihren Cache zu umgehen. */
+    val imageVersion: Long get() = imageStamp.get()
+
+    /** Zuletzt gesehenes Änderungsdatum je Cover: von Hand ersetzte Bilder behalten ihren Pfad. */
+    private val coverTimes = ConcurrentHashMap<String, Long>()
+
+    fun imagesChanged() {
+        imageStamp.updateAndGet { maxOf(it + 1, System.currentTimeMillis()) }
+    }
 
     fun start(scope: CoroutineScope, interval: Duration): Job = scope.launch {
         while (isActive) {
@@ -147,6 +160,7 @@ class LibraryScanner(
             if (gone.size != 1 || candidates.size != 1) continue
             val target = candidates.single()
             withContext(Dispatchers.IO) { items.setPaths(gone.single().first, relativePath(target), findCover(target)) }
+            imagesChanged()
             renames += gone.single().second to relativePath(target)
         }
         if (renames.isNotEmpty()) followRenamedFolders(renames, present)
@@ -223,20 +237,58 @@ class LibraryScanner(
             thumbnailPath(source).deleteIfExists()
             items.setPaths(id, relativePath(target), findCover(target))
         }
+        imagesChanged()
     }
 
     /**
-     * Bilder und Metadaten-Datei, die nur zu [audio] gehören; leer, wenn eine zweite Mediendatei gleichen
-     * Namens (`regen.mp3` und `regen.wav`, von Hand aufs NAS gelegt) sie mitbenutzt.
+     * Legt [jpeg] als eigenes Bild neben den Track und ersetzt ein vorhandenes; null entfernt das eigene
+     * Bild, dann gilt wieder die Cover-Reihenfolge.
+     */
+    suspend fun setOwnCover(id: Long, jpeg: ByteArray?) = libraryLock.withLock {
+        val audio = mediaDir.resolve(items.record(id)?.audioPath ?: throw LibraryException("Nicht gefunden"))
+        val name = audio.nameWithoutExtension
+        // Auf dem NAS umbenannt oder NAS nicht da: das Bild fände seinen Track nicht wieder.
+        if (!withContext(Dispatchers.IO) { audio.isRegularFile() }) throw LibraryException("Die Datei liegt nicht mehr dort, bitte erst scannen")
+        if (hasTwin(audio)) throw LibraryException("Eine zweite Datei heißt auch $name und würde das Bild mitbenutzen")
+        if (name.lowercase() in FOLDER_COVER_NAMES) throw LibraryException("Ein Bild namens $name gilt für den ganzen Ordner")
+        withContext(Dispatchers.IO) {
+            val target = audio.resolveSibling("$name.jpg")
+            storing {
+                if (jpeg != null) {
+                    // Erst vollständig schreiben: ein Abbruch lässt das alte Bild unversehrt.
+                    val temp = target.resolveSibling(".${sha256Hex(name).take(16)}.part")
+                    try {
+                        Files.write(temp, jpeg)
+                        Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+                    } finally {
+                        Files.deleteIfExists(temp)
+                    }
+                }
+                ownImages(audio).filter { jpeg == null || it != target }.forEach { Files.deleteIfExists(it) }
+            }
+            if (jpeg != null) coverTimes[relativePath(target)] = target.toFile().lastModified()
+            items.setCover(id, findCover(audio))
+        }
+        imagesChanged()
+    }
+
+    /** Eine zweite Mediendatei gleichen Namens (`regen.mp3` und `regen.wav`, von Hand aufs NAS gelegt). */
+    private fun hasTwin(audio: Path) =
+        MEDIA_EXTENSIONS.any { it != audio.extension.lowercase() && audio.resolveSibling("${audio.nameWithoutExtension}.$it").exists() }
+
+    private fun ownImages(audio: Path) =
+        IMAGE_EXTENSIONS.map { audio.resolveSibling("${audio.nameWithoutExtension}.$it") }.filter { it.isRegularFile() }
+
+    /**
+     * Bilder und Metadaten-Datei, die nur zu [audio] gehören; leer, wenn eine zweite Mediendatei
+     * gleichen Namens sie mitbenutzt.
      */
     private fun companions(audio: Path): List<Path> {
-        val shared = MEDIA_EXTENSIONS.any { it != audio.extension.lowercase() && audio.resolveSibling("${audio.nameWithoutExtension}.$it").exists() }
-        if (shared) return emptyList()
-        val images = IMAGE_EXTENSIONS.map { audio.resolveSibling("${audio.nameWithoutExtension}.$it") }
+        if (hasTwin(audio)) return emptyList()
         return buildList {
-            addAll(images)
-            add(Sidecars.pathFor(audio))
-        }.filter { it.isRegularFile() }
+            addAll(ownImages(audio))
+            Sidecars.pathFor(audio).takeIf { it.isRegularFile() }?.let(::add)
+        }
     }
 
     /**
@@ -430,7 +482,13 @@ class LibraryScanner(
         var changed = false
         if (cover != record.coverPath) {
             items.setCover(record.id, cover)
+            imagesChanged()
             changed = true
+        }
+        if (cover != null && !cover.startsWith(DATA_COVER_PREFIX)) {
+            val time = withContext(Dispatchers.IO) { mediaDir.resolve(cover).toFile().lastModified() }
+            val seen = coverTimes.put(cover, time)
+            if (seen != null && seen != time) imagesChanged()
         }
         if (sidecar != null) {
             val title = sidecar.title?.takeIf { it != record.title }
@@ -493,9 +551,7 @@ class LibraryScanner(
     }
 
     private fun findCover(file: Path): String? {
-        IMAGE_EXTENSIONS.map { file.resolveSibling("${file.nameWithoutExtension}.$it") }
-            .firstOrNull { it.isRegularFile() }
-            ?.let { return relativePath(it) }
+        ownImages(file).firstOrNull()?.let { return relativePath(it) }
         folderCoverIn(file.parent)?.let { return relativePath(it) }
         if (file.extension.lowercase() !in VIDEO_EXTENSIONS) return null
         val target = thumbnailPath(file)

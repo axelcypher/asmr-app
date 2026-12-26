@@ -7,6 +7,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Größer wird kein Bild entpackt: kleine Dateien können riesige Bilder enthalten. */
+internal const val MAX_IMAGE_PIXELS = 50_000_000L
+
 /** Gerade zu viel zu tun; später noch einmal versuchen. */
 class BusyException(message: String) : Exception(message)
 
@@ -17,6 +20,9 @@ interface MediaExtractor {
 
     /** Einzelbild als JPEG; null, wenn die Datei an der Stelle kein Bild hat. */
     suspend fun frame(file: Path, atSeconds: Double): ByteArray?
+
+    /** WebP-Bild als PNG; null, wenn es keines oder zu groß ist. */
+    suspend fun webpToPng(file: Path): ByteArray?
 }
 
 class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtractor {
@@ -35,6 +41,10 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
     override suspend fun frame(file: Path, atSeconds: Double) = run(
         "-ss", plain(atSeconds), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
         "-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
+    )
+
+    override suspend fun webpToPng(file: Path) = run(
+        "-max_pixels", MAX_IMAGE_PIXELS.toString(), "-format_whitelist", "webp_pipe", "-i", file.toString(), "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1",
     )
 
     /** Double.toString liefert für kleine Werte 1.0E-4, das ffmpeg nicht versteht. */

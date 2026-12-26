@@ -23,6 +23,7 @@ import io.ktor.server.routing.route
 import kotlinx.coroutines.launch
 
 private const val MAX_PAGE_SIZE = 200
+private const val COVER_SIZE = 1280
 
 fun Route.itemRoutes(services: Services) {
     get("/tags") { call.respond(services.items.tags(call.viewer(services))) }
@@ -110,6 +111,23 @@ fun Route.itemRoutes(services: Services) {
             get("/cover") {
                 val files = services.items.files(call.longParameter("id"), call.viewer(services)) ?: notFound()
                 call.respondFile(services.storedFile(files.coverPath ?: notFound()))
+            }
+
+            // Eigenes Bild direkt im Body; liegt danach unter dem Namen des Tracks auf dem NAS.
+            put("/cover") {
+                call.requireAdmin()
+                val id = call.longParameter("id")
+                services.items.record(id) ?: notFound()
+                services.scanner.setOwnCover(id, toJpeg(services, call.receive<ByteArray>(), COVER_SIZE))
+                call.respond(services.items.get(id, call.viewer(services))!!)
+            }
+
+            delete("/cover") {
+                call.requireAdmin()
+                val id = call.longParameter("id")
+                services.items.record(id) ?: notFound()
+                services.scanner.setOwnCover(id, null)
+                call.respond(services.items.get(id, call.viewer(services))!!)
             }
         }
     }

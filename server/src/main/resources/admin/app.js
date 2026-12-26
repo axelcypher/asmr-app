@@ -328,7 +328,7 @@ async function renderTracks(el) {
           type: 'checkbox', checked: trackState.selected.has(item.id),
           onchange: (e) => { e.target.checked ? trackState.selected.add(item.id) : trackState.selected.delete(item.id); renderBulk(); },
         })),
-        h('td', {}, item.hasCover ? h('img', { class: 'thumb', src: `/api/items/${item.id}/cover`, loading: 'lazy' }) : h('div', { class: 'thumb' })),
+        h('td', {}, item.hasCover ? h('img', { class: 'thumb', src: `/api/items/${item.id}/cover?v=${trackState.coverVersion || 0}`, loading: 'lazy' }) : h('div', { class: 'thumb' })),
         h('td', {}, h('div', { class: 'title' }, item.title)),
         h('td', {}, item.creator || ''),
         h('td', { class: 'muted' }, formatDuration(item.durationSeconds)),
@@ -411,9 +411,38 @@ async function trackEditor(panel, id, onSaved, onClose) {
     }
   };
 
+  const cover = h('input', { type: 'file', accept: 'image/*' });
+  const coverImage = h('img', { class: 'cover', style: { width: '100%', borderRadius: '10px' } });
+  const removeCover = h('button', {
+    onclick: async () => {
+      if (!confirm(`Eigenes Cover von "${item.title}" löschen? Danach gilt das Bild des Ordners oder Creators.`)) return;
+      if (await run(() => api(`/items/${id}/cover`, { method: 'DELETE' }), 'Cover entfernt') !== undefined) await coverChanged();
+    },
+  }, 'Entfernen');
+  const showCover = (track) => {
+    coverImage.hidden = !track.hasCover;
+    coverImage.src = track.hasCover ? `/api/items/${id}/cover?t=${Date.now()}` : '';
+    removeCover.hidden = !track.hasOwnCover;
+  };
+  showCover(item);
+  // Nur das Bild neu laden: offene Änderungen in den Feldern sollen nicht verloren gehen.
+  const coverChanged = async () => {
+    trackState.coverVersion = Date.now();
+    const changed = await api(`/items/${id}`);
+    showCover(changed);
+    await onSaved();
+  };
+  cover.addEventListener('change', async () => {
+    const image = cover.files[0];
+    if (image && await run(() => api(`/items/${id}/cover`, { method: 'PUT', body: image }), 'Cover gespeichert') !== undefined) await coverChanged();
+    cover.value = '';
+  });
+
   clear(panel, h('div', { class: 'card stack' },
     h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Track bearbeiten'), h('button', { onclick: onClose }, 'Schließen')),
-    item.hasCover && h('img', { src: `/api/items/${id}/cover`, style: { width: '100%', borderRadius: '10px' } }),
+    coverImage,
+    h('label', { class: 'muted small' }, 'Eigenes Cover (liegt als Bild neben der Datei auf dem NAS)'),
+    h('div', { class: 'row' }, cover, removeCover),
     h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio` }),
     h('label', { class: 'muted small' }, 'Titel'), title,
     h('label', { class: 'muted small' }, 'ASMRtist'), creator,
