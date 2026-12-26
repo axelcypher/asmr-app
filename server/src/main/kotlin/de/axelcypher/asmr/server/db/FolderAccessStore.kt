@@ -24,8 +24,8 @@ class FolderAccessStore(private val db: Database) : FolderPathOwner {
         query("SELECT * FROM folder_access ORDER BY path") {
             FolderAccessDto(
                 path = it.getString("path"),
-                groups = ApiJson.decodeFromString(STRINGS, it.getString("groups")),
-                userIds = ApiJson.decodeFromString(LONGS, it.getString("user_ids")),
+                groups = decodeGroups(it.getString("groups")),
+                userIds = decodeUserIds(it.getString("user_ids")),
             )
         }
     }
@@ -34,8 +34,8 @@ class FolderAccessStore(private val db: Database) : FolderPathOwner {
         update(
             "INSERT OR REPLACE INTO folder_access (path, groups, user_ids) VALUES (?, ?, ?)",
             rule.path,
-            ApiJson.encodeToString(STRINGS, rule.groups.map(String::trim).filter(String::isNotEmpty).distinct()),
-            ApiJson.encodeToString(LONGS, rule.userIds.distinct()),
+            encodeGroups(rule.groups),
+            encodeUserIds(rule.userIds),
         )
     }
 
@@ -47,15 +47,22 @@ class FolderAccessStore(private val db: Database) : FolderPathOwner {
 
     /** Ordnerpfade, die [user] nicht sehen darf. */
     suspend fun hiddenFor(user: UserRecord): List<String> =
-        if (user.isAdmin) emptyList() else rules().filterNot { allows(it, user) }.map { it.path }
+        if (user.isAdmin) emptyList() else rules().filterNot { user.isAllowed(it.groups, it.userIds) }.map { it.path }
 
     suspend fun viewer(user: UserRecord) = Viewer(user.id, hiddenFor(user))
 
-    private fun allows(rule: FolderAccessDto, user: UserRecord) =
-        user.id in rule.userIds || rule.groups.any { group -> user.groups.any { it.equals(group, ignoreCase = true) } }
-
-    private companion object {
-        val STRINGS = ListSerializer(String.serializer())
-        val LONGS = ListSerializer(Long.serializer())
-    }
 }
+
+/** Freigabe über eine SSO-Gruppe (Groß/klein egal) oder direkt; Admins behandelt der Aufrufer. */
+internal fun UserRecord.isAllowed(ruleGroups: List<String>, ruleUserIds: List<Long>) =
+    id in ruleUserIds || ruleGroups.any { group -> groups.any { it.equals(group, ignoreCase = true) } }
+
+internal fun encodeGroups(groups: List<String>) =
+    ApiJson.encodeToString(STRINGS, groups.map(String::trim).filter(String::isNotEmpty).distinct())
+
+internal fun encodeUserIds(ids: List<Long>) = ApiJson.encodeToString(LONGS, ids.distinct())
+internal fun decodeGroups(json: String) = ApiJson.decodeFromString(STRINGS, json)
+internal fun decodeUserIds(json: String) = ApiJson.decodeFromString(LONGS, json)
+
+private val STRINGS = ListSerializer(String.serializer())
+private val LONGS = ListSerializer(Long.serializer())

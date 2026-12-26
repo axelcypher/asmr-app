@@ -195,6 +195,14 @@ class Database private constructor(private val connection: Connection) {
             ALTER TABLE items ADD COLUMN is_rated INTEGER NOT NULL DEFAULT 0;
             UPDATE items SET is_rated = 1 WHERE id IN (SELECT item_id FROM item_tags WHERE level <> 5)
             """,
+            """
+            ALTER TABLE users ADD COLUMN is_curator INTEGER NOT NULL DEFAULT 0;
+            CREATE TABLE playlist_access (
+                playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+                groups TEXT NOT NULL DEFAULT '[]',
+                user_ids TEXT NOT NULL DEFAULT '[]'
+            )
+            """,
         )
     }
 }

@@ -21,8 +21,12 @@ data class UserRecord(
     val oidcSubject: String?,
     /** SSO-Gruppen vom letzten Login; steuern die Ordner-Freigaben. */
     val groups: List<String> = emptyList(),
+    val isCurator: Boolean = false,
 ) {
-    fun toDto() = UserDto(id, username, displayName, isAdmin, hasPassword = passwordHash != null, groups = groups)
+    fun toDto(privatePlaylists: Int = 0) = UserDto(
+        id, username, displayName, isAdmin, hasPassword = passwordHash != null, groups = groups,
+        isCurator = isCurator, privatePlaylists = privatePlaylists,
+    )
 }
 
 /** Konten und Sessions. Session-Tokens werden nur gehasht gespeichert. */
@@ -86,6 +90,12 @@ class UserStore(private val db: Database, private val now: () -> Long = System::
     suspend fun setAdmin(userId: Long, isAdmin: Boolean) =
         db.tx { update("UPDATE users SET is_admin = ? WHERE id = ?", isAdmin, userId) }
 
+    /** Mit [sharePlaylists] werden auch die bisher privaten Playlists des Kontos geteilt. */
+    suspend fun setCurator(userId: Long, isCurator: Boolean, sharePlaylists: Boolean = false) = db.tx {
+        update("UPDATE users SET is_curator = ? WHERE id = ?", isCurator, userId)
+        if (sharePlaylists) update("UPDATE playlists SET shared = 1 WHERE owner_id = ?", userId)
+    }
+
     suspend fun createSession(userId: Long): String {
         val token = randomToken()
         db.tx {
@@ -135,6 +145,7 @@ class UserStore(private val db: Database, private val now: () -> Long = System::
         isAdmin = getInt("is_admin") == 1,
         oidcSubject = getString("oidc_subject"),
         groups = ApiJson.decodeFromString(GROUPS, getString("groups")),
+        isCurator = getInt("is_curator") == 1,
     )
 
     /** Alle Gruppen, die bei irgendeinem Benutzer vorkommen (für die Freigabe-Auswahl). */

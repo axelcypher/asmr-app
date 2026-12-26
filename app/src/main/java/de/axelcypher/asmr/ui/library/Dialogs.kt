@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import de.axelcypher.asmr.api.AccessOverviewDto
 import coil3.compose.AsyncImage
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.PlaylistAccessDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,14 +106,35 @@ fun ConfirmDeleteDialog(item: ItemDto, onConfirm: () -> Unit, onDismiss: () -> U
     )
 }
 
+/** Zugriff auf einen Ordner samt Unterordnern. */
+@Composable
+fun FolderAccessDialog(
+    path: String,
+    overview: AccessOverviewDto?,
+    onSave: (restricted: Boolean, groups: List<String>, userIds: List<Long>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val inherited = overview?.rules.orEmpty().filter { path.startsWith("${it.path}/") }
+    AccessDialog(
+        name = path.substringAfterLast('/'),
+        overview = overview,
+        rule = overview?.rules?.firstOrNull { it.path == path }?.let { PlaylistAccessDto(it.groups, it.userIds) },
+        hint = if (inherited.isEmpty()) null else "Zusätzlich gelten die Einschränkungen von: ${inherited.joinToString { it.path }}",
+        onSave = onSave,
+        onDismiss = onDismiss,
+    )
+}
+
 /**
- * Zugriff auf einen Ordner (samt Unterordnern): ohne Einschränkung sehen ihn alle, sonst nur die
+ * Zugriff auf einen Ordner oder eine kuratierte Playlist: ohne [rule] sehen ihn alle, sonst nur die
  * gewählten SSO-Gruppen und Benutzer. Admins sehen immer alles.
  */
 @Composable
 fun AccessDialog(
-    path: String,
+    name: String,
     overview: AccessOverviewDto?,
+    rule: PlaylistAccessDto?,
+    hint: String?,
     onSave: (restricted: Boolean, groups: List<String>, userIds: List<Long>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -120,22 +142,20 @@ fun AccessDialog(
         AlertDialog(onDismissRequest = onDismiss, confirmButton = {}, text = { Text("Lädt …") })
         return
     }
-    val rule = overview.rules.firstOrNull { it.path == path }
     var restricted by remember(rule) { mutableStateOf(rule != null) }
     val groups = remember(rule) { mutableStateListOf<String>().apply { addAll(rule?.groups.orEmpty()) } }
     val userIds = remember(rule) { mutableStateListOf<Long>().apply { addAll(rule?.userIds.orEmpty()) } }
     var newGroup by remember { mutableStateOf("") }
     val knownGroups = (overview.groups + groups).distinctBy(String::lowercase).sortedBy(String::lowercase)
-    val inherited = overview.rules.filter { path.startsWith("${it.path}/") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Zugriff: ${path.substringAfterLast('/')}") },
+        title = { Text("Zugriff: $name") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (inherited.isNotEmpty()) {
+                if (hint != null) {
                     Text(
-                        "Zusätzlich gelten die Einschränkungen von: ${inherited.joinToString { it.path }}",
+                        hint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

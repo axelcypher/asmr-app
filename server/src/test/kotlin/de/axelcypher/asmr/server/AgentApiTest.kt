@@ -336,7 +336,15 @@ class AgentApiTest {
         api.call("delete_trigger", """{"triggerId":$trigger,"purge":true}""")
         assertTrue(api.item(id).levels.isEmpty())
 
-        api.call("create_playlist", """{"name":"Nacht","shared":true}""")
+        val playlist = ApiJson.parseToJsonElement(
+            api.call("create_playlist", """{"name":"Nacht","shared":true}"""),
+        ).jsonObject["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        assertTrue("Nur kuratierte" in api.fails("set_playlist_access", """{"playlistId":$playlist}"""))
+        api.call("update_user", """{"userId":${users.byUsername("agent")!!.id},"isCurator":true}""")
+        assertTrue("familie" in api.call("set_playlist_access", """{"playlistId":$playlist,"groups":["familie"]}"""))
+        assertTrue("familie" in api.call("get_playlist", """{"playlistId":$playlist}"""))
+        api.call("remove_playlist_access", """{"playlistId":$playlist}""")
+        assertFalse("familie" in api.call("list_playlists"))
         api.call("create_user", """{"username":"gast","password":"zehn-zeichen-lang"}""")
         assertTrue("mindestens 10" in api.fails("create_user", """{"username":"x","password":"kurz"}"""))
     }

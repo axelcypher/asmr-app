@@ -43,6 +43,7 @@ class DetailCallbacks(
     val onRenamePlaylist: (PlaylistDto) -> Unit,
     val onToggleShare: (PlaylistDto) -> Unit,
     val onDeletePlaylist: (PlaylistDto) -> Unit,
+    val onPlaylistAccess: (PlaylistDto) -> Unit,
 )
 
 fun Detail.title(state: LibraryUiState): String = when (this) {
@@ -52,6 +53,7 @@ fun Detail.title(state: LibraryUiState): String = when (this) {
     Detail.Favorites -> "Favoriten"
     Detail.Ambient -> "Ambiente"
     Detail.Playlists -> "Playlists"
+    Detail.Curated -> "Kuratiert"
 }
 
 @Composable
@@ -64,8 +66,8 @@ fun DetailContent(detail: Detail, state: LibraryUiState, context: CardContext, c
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) { DetailHeader(detail, state, context, callbacks) }
 
-        if (detail == Detail.Playlists) {
-            items(state.playlists, key = { it.id }) { playlist ->
+        if (detail == Detail.Playlists || detail == Detail.Curated) {
+            items(state.playlists.filter { it.isCurated == (detail == Detail.Curated) }, key = { it.id }) { playlist ->
                 PlaylistCard(playlist, context) { callbacks.onPlaylist(playlist) }
             }
         } else {
@@ -126,11 +128,18 @@ private fun DetailHeader(detail: Detail, state: LibraryUiState, context: CardCon
 
             is Detail.Playlist -> state.detailPlaylist?.let { playlist ->
                 Text(
-                    if (playlist.isMine) (if (playlist.shared) "Geteilt mit allen" else "Privat") else "von ${playlist.ownerName}",
+                    playlist.status(sharedLabel = "Geteilt mit allen"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                val setsAccess = context.isAdmin && (playlist.isCurated || playlist.restricted && playlist.shared)
+                if (setsAccess && !playlist.isMine) {
+                    OutlinedButton(onClick = { callbacks.onPlaylistAccess(playlist) }) { Text("Zugriff festlegen") }
+                }
                 if (playlist.isMine) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (setsAccess) {
+                            OutlinedButton(onClick = { callbacks.onPlaylistAccess(playlist) }) { Text("Zugriff festlegen") }
+                        }
                         OutlinedButton(onClick = { callbacks.onToggleShare(playlist) }) {
                             Text(if (playlist.shared) "Nicht mehr teilen" else "Teilen")
                         }
@@ -148,7 +157,7 @@ private fun DetailHeader(detail: Detail, state: LibraryUiState, context: CardCon
 
             Detail.Playlists -> Button(onClick = callbacks.onNewPlaylist) { Text("Neue Playlist") }
 
-            Detail.Favorites -> Unit
+            Detail.Favorites, Detail.Curated -> Unit
         }
 
         val ambientCategory = detail is Detail.Category && detail.category.isAmbient
@@ -159,7 +168,7 @@ private fun DetailHeader(detail: Detail, state: LibraryUiState, context: CardCon
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (detail != Detail.Playlists && detail != Detail.Ambient && !ambientCategory && state.detailItems.isNotEmpty()) {
+        if (detail != Detail.Playlists && detail != Detail.Curated && detail != Detail.Ambient && !ambientCategory && state.detailItems.isNotEmpty()) {
             Button(onClick = { callbacks.onPlay(state.detailItems, 0) }, modifier = Modifier.fillMaxWidth()) {
                 Icon(AppIcons.Play, null)
                 Text("Alle abspielen", modifier = Modifier.padding(start = 8.dp))

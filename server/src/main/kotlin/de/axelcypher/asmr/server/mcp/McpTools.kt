@@ -16,6 +16,7 @@ import de.axelcypher.asmr.api.LinkDto
 import de.axelcypher.asmr.api.MediaLinkRequest
 import de.axelcypher.asmr.api.NameRequest
 import de.axelcypher.asmr.api.OrderRequest
+import de.axelcypher.asmr.api.PlaylistAccessDto
 import de.axelcypher.asmr.api.PlaylistRequest
 import de.axelcypher.asmr.api.TriggerRequest
 import de.axelcypher.asmr.api.UpdateCreatorRequest
@@ -585,19 +586,18 @@ class McpTools(private val services: Services) {
     // --- Playlists ------------------------------------------------------------------------------
 
     private fun playlists() = listOf(
-        Tool("list_playlists", "Eigene und geteilte Playlists.", READ, emptyList()) { _, caller -> json(get(caller, "/playlists")) },
+        Tool("list_playlists", "Eigene und geteilte Playlists. isCurated: Playlist eines Kurators, in der App unter Kuratiert. access zeigt Admins, wer eine eingeschränkte Playlist sieht.", READ, emptyList()) { _, caller -> json(get(caller, "/playlists")) },
         Tool(
             "get_playlist", "Playlist mit ihren Tracks.", READ,
             listOf(integer("playlistId", "ID der Playlist", required = true)),
         ) { a, caller -> json(get(caller, "/playlists/${a.requireLong("playlistId")}")) },
         Tool(
-            "create_playlist", "Playlist anlegen. Sie gehört dem eigenen Konto; andere sehen sie nur mit shared.", WRITE,
-            listOf(text("name", "Name", required = true), flag("shared", "Für alle Benutzer sichtbar, Standard false")),
+            "create_playlist", "Playlist anlegen. Sie gehört dem eigenen Konto; andere sehen sie nur mit shared. Ist das Konto Kurator, erscheint sie bei allen unter Kuratiert.", WRITE,
+            listOf(text("name", "Name", required = true), flag("shared", "Für alle Benutzer sichtbar, Standard: true bei Kuratoren, sonst false")),
         ) { a, caller ->
-            val created = send(caller, HttpMethod.Post, "/playlists", encode(PlaylistRequest(a.requireString("name")))).bodyAsText()
-            val id = ApiJson.decodeFromString<de.axelcypher.asmr.api.PlaylistDto>(created).id
-            if (a.boolean("shared") == true) send(caller, HttpMethod.Patch, "/playlists/$id", encode(PlaylistRequest(shared = true)))
-            json(get(caller, "/playlists/$id"))
+            val request = PlaylistRequest(a.requireString("name"), a.boolean("shared"))
+            val created = send(caller, HttpMethod.Post, "/playlists", encode(request)).bodyAsText()
+            json(get(caller, "/playlists/${ApiJson.decodeFromString<de.axelcypher.asmr.api.PlaylistDto>(created).id}"))
         },
         Tool(
             "update_playlist", "Eigene Playlist umbenennen oder teilen.", WRITE,
@@ -624,6 +624,29 @@ class McpTools(private val services: Services) {
             "delete_playlist", "Eigene Playlist löschen; die Tracks bleiben.", DESTRUCTIVE,
             listOf(integer("playlistId", "ID der Playlist", required = true)),
         ) { a, caller -> done(send(caller, HttpMethod.Delete, "/playlists/${a.requireLong("playlistId")}")) },
+        Tool(
+            "set_playlist_access",
+            "Kuratierte Playlist auf SSO-Gruppen und Benutzer einschränken; ersetzt die bisherige Regel. Besitzer und Admins sehen sie immer; ohne Gruppen und Benutzer nur diese. Die Tracks selbst bleiben in der Bibliothek sichtbar, dafür gibt es set_folder_access.",
+            DESTRUCTIVE,
+            listOf(
+                integer("playlistId", "ID der Playlist", required = true),
+                textList("groups", "SSO-Gruppen mit Zugriff"),
+                integerList("userIds", "IDs der Benutzer mit Zugriff"),
+            ),
+        ) { a, caller ->
+            val access = PlaylistAccessDto(a.strings("groups").orEmpty(), a.longs("userIds").orEmpty())
+            val known = ApiJson.decodeFromString<AccessOverviewDto>(get(caller, "/admin/access").bodyAsText()).groups
+            val unseen = access.groups.filter { group -> known.none { it.equals(group.trim(), ignoreCase = true) } }
+            val hint = if (unseen.isEmpty()) "" else " Noch bei keinem Benutzer gesehen (Tippfehler?): ${unseen.joinToString()}."
+            done(
+                send(caller, HttpMethod.Put, "/playlists/${a.requireLong("playlistId")}/access", encode(access)),
+                "Playlist eingeschränkt.$hint",
+            )
+        },
+        Tool(
+            "remove_playlist_access", "Einschränkung einer Playlist aufheben: danach sehen sie alle Benutzer.", DESTRUCTIVE,
+            listOf(integer("playlistId", "ID der Playlist", required = true)),
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/playlists/${a.requireLong("playlistId")}/access")) },
     )
 
     // --- Benutzer -------------------------------------------------------------------------------
@@ -645,14 +668,18 @@ class McpTools(private val services: Services) {
             json(send(caller, HttpMethod.Post, "/users", encode(request)))
         },
         Tool(
-            "update_user", "Admin-Rolle eines Benutzers ändern oder sein Passwort neu setzen.", DESTRUCTIVE,
+            "update_user", "Admin- oder Kurator-Rolle eines Benutzers ändern oder sein Passwort neu setzen. Neue Playlists eines Kurators sind für alle sichtbar; bisher private bleiben privat, außer mit sharePlaylists (Anzahl: privatePlaylists in list_users).", DESTRUCTIVE,
             listOf(
                 integer("userId", "ID des Benutzers", required = true),
                 flag("isAdmin", "Admin-Rechte"),
                 text("password", "Neues Passwort, mindestens 10 Zeichen"),
+                flag("isCurator", "Kurator: seine geteilten Playlists erscheinen bei allen unter Kuratiert"),
+                flag("sharePlaylists", "Nur mit isCurator true: auch die bisher privaten Playlists für alle sichtbar machen"),
             ),
         ) { a, caller ->
-            val request = UpdateUserRequest(a.boolean("isAdmin"), a.string("password"))
+            val request = UpdateUserRequest(
+                a.boolean("isAdmin"), a.string("password"), a.boolean("isCurator"), a.boolean("sharePlaylists") ?: false,
+            )
             json(send(caller, HttpMethod.Patch, "/users/${a.requireLong("userId")}", encode(request)))
         },
         Tool(

@@ -8,6 +8,7 @@ import de.axelcypher.asmr.api.CategoryDto
 import de.axelcypher.asmr.api.CategoryRequest
 import de.axelcypher.asmr.api.HomeDto
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.PlaylistAccessDto
 import de.axelcypher.asmr.api.PlaylistDetailDto
 import de.axelcypher.asmr.api.PlaylistDto
 import de.axelcypher.asmr.api.PlaylistRequest
@@ -16,6 +17,7 @@ import de.axelcypher.asmr.server.Services
 import de.axelcypher.asmr.server.currentUser
 import de.axelcypher.asmr.server.db.ItemQuery
 import de.axelcypher.asmr.server.db.PlaylistRecord
+import de.axelcypher.asmr.server.db.UserRecord
 import de.axelcypher.asmr.server.db.Viewer
 import de.axelcypher.asmr.server.longParameter
 import de.axelcypher.asmr.server.requireAdmin
@@ -51,7 +53,7 @@ fun Route.homeRoutes(services: Services) {
                 creators = services.items.creators(viewer, onlyMarked = true),
                 favorites = services.items.list(viewer, ItemQuery(favoritesOnly = true, pageSize = HOME_ROW)).items
                     .withAmbient(ambientFolders),
-                playlists = playlists(services, viewer),
+                playlists = playlists(services, call.currentUser(), viewer),
                 ambient = services.items.list(viewer, ItemQuery(ambientFolders = ambientFolders, pageSize = HOME_ROW)).items
                     .withAmbient(ambientFolders),
                 categories = categories,
@@ -153,19 +155,21 @@ fun Route.homeRoutes(services: Services) {
     delete("/folders/ambient") { setFolderAmbient(services, ambient = false) }
 
     route("/playlists") {
-        get { call.respond(playlists(services, call.viewer(services))) }
+        get { call.respond(playlists(services, call.currentUser(), call.viewer(services))) }
 
         post {
-            val name = call.receive<PlaylistRequest>().name?.trim()?.takeIf { it.isNotEmpty() }
+            val user = call.currentUser()
+            val request = call.receive<PlaylistRequest>()
+            val name = request.name?.trim()?.takeIf { it.isNotEmpty() }
                 ?: throw ApiException(HttpStatusCode.BadRequest, "Name fehlt")
-            val id = services.playlists.create(call.currentUser().id, name)
-            call.respond(HttpStatusCode.Created, playlistDetail(services, call.viewer(services), services.playlists.get(id)!!).playlist)
+            val id = services.playlists.create(user.id, name, shared = request.shared ?: user.isCurator)
+            call.respond(HttpStatusCode.Created, playlistDetail(services, user, call.viewer(services), services.playlists.get(id)!!).playlist)
         }
 
         route("/{id}") {
             get {
                 val record = call.visiblePlaylist(services)
-                call.respond(playlistDetail(services, call.viewer(services), record))
+                call.respond(playlistDetail(services, call.currentUser(), call.viewer(services), record))
             }
 
             patch {
@@ -177,6 +181,28 @@ fun Route.homeRoutes(services: Services) {
 
             delete {
                 services.playlists.delete(call.ownPlaylist(services).id)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            // Sichtbarkeit kuratierter Playlists, nach demselben Muster wie bei Ordnern.
+            put("/access") {
+                call.requireAdmin()
+                val record = call.visiblePlaylist(services)
+                if (!record.isCurated && record.access == null) {
+                    throw ApiException(HttpStatusCode.BadRequest, "Nur kuratierte Playlists lassen sich einschränken")
+                }
+                val access = call.receive<PlaylistAccessDto>()
+                val unknown = access.userIds - services.users.list().map { it.id }.toSet()
+                if (unknown.isNotEmpty()) {
+                    throw ApiException(HttpStatusCode.BadRequest, "Benutzer nicht gefunden: ${unknown.joinToString()}")
+                }
+                services.playlists.setAccess(record.id, access)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            delete("/access") {
+                call.requireAdmin()
+                services.playlists.setAccess(call.visiblePlaylist(services).id, null)
                 call.respond(HttpStatusCode.NoContent)
             }
 
@@ -217,19 +243,22 @@ private suspend fun deleteStored(services: Services, path: String) = withContext
     runCatching { services.storedFile(path).delete() }
 }
 
-private suspend fun playlists(services: Services, viewer: Viewer): List<PlaylistDto> =
-    services.playlists.visibleTo(viewer.userId).map { playlistDetail(services, viewer, it).playlist }
+/** Kuratierte ohne einen sichtbaren Track (leer oder alles darin gesperrt) bekommen nur Besitzer und Admins. */
+private suspend fun playlists(services: Services, user: UserRecord, viewer: Viewer): List<PlaylistDto> =
+    services.playlists.visibleTo(user)
+        .map { playlistDetail(services, user, viewer, it).playlist }
+        .filter { !it.isCurated || it.itemCount > 0 || it.isMine || user.isAdmin }
 
-private suspend fun playlistDetail(services: Services, viewer: Viewer, record: PlaylistRecord): PlaylistDetailDto {
+private suspend fun playlistDetail(services: Services, user: UserRecord, viewer: Viewer, record: PlaylistRecord): PlaylistDetailDto {
     val items = services.items.byIds(viewer, services.playlists.itemIds(record.id))
         .withAmbient(services.ambientFolders.list())
     val cover = items.firstOrNull { it.hasCover }?.id
-    return PlaylistDetailDto(services.playlists.toDto(record, viewer.userId, items.map { it.id }, cover), items)
+    return PlaylistDetailDto(services.playlists.toDto(record, user, items.map { it.id }, cover), items)
 }
 
 private suspend fun ApplicationCall.visiblePlaylist(services: Services): PlaylistRecord {
     val record = services.playlists.get(longParameter("id")) ?: notFound()
-    if (!record.shared && record.ownerId != currentUser().id) notFound()
+    if (!record.isVisibleTo(currentUser())) notFound()
     return record
 }
 

@@ -12,6 +12,7 @@ import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemSort
+import de.axelcypher.asmr.api.PlaylistAccessDto
 import de.axelcypher.asmr.api.PlaylistDto
 import de.axelcypher.asmr.api.TagDto
 import de.axelcypher.asmr.api.UpdateItemRequest
@@ -185,6 +186,12 @@ class LibraryViewModel(
             reload()
         }
 
+    fun savePlaylistAccess(id: Long, access: PlaylistAccessDto?) =
+        action(if (access != null) "Zugriff eingeschränkt" else "Für alle sichtbar") {
+            client.setPlaylistAccess(id, access)
+            refreshAll()
+        }
+
     fun imagesChanged() = _state.update { it.copy(imageVersion = it.imageVersion + 1) }
 
     // --- Übersicht ------------------------------------------------------------------------------
@@ -217,7 +224,7 @@ class LibraryViewModel(
             is Detail.Category -> setDetailItems(client.itemsWhere("category" to detail.category.id.toString()))
             Detail.Favorites -> setDetailItems(client.itemsWhere("favorites" to "true"))
             Detail.Ambient -> setDetailItems(client.itemsWhere("ambient" to "true"))
-            Detail.Playlists -> _state.update { it.copy(playlists = client.playlists()) }
+            Detail.Playlists, Detail.Curated -> _state.update { it.copy(playlists = client.playlists()) }
             is Detail.Playlist -> {
                 val playlist = client.playlist(detail.id)
                 _state.update { it.copy(detailItems = playlist.items, detailPlaylist = playlist.playlist) }
@@ -352,9 +359,10 @@ class LibraryViewModel(
 
     fun loadPlaylists() = action(null) { _state.update { it.copy(playlists = client.playlists()) } }
 
-    fun addToPlaylist(item: ItemDto, playlistId: Long?, newName: String?) = action("Zur Playlist hinzugefügt") {
-        val id = playlistId ?: client.createPlaylist(newName!!.trim()).id
-        client.setPlaylistItem(id, item.id, true)
+    fun addToPlaylist(item: ItemDto, playlistId: Long?, newName: String?) = action(null) {
+        val created = if (playlistId == null) client.createPlaylist(newName!!.trim()) else null
+        client.setPlaylistItem(playlistId ?: created!!.id, item.id, true)
+        messageChannel.send(created?.createdMessage() ?: "Zur Playlist hinzugefügt")
         refreshAll()
     }
 
@@ -363,10 +371,13 @@ class LibraryViewModel(
         refreshAll()
     }
 
-    fun createPlaylist(name: String) = action("Playlist angelegt") {
-        client.createPlaylist(name.trim())
+    fun createPlaylist(name: String) = action(null) {
+        messageChannel.send(client.createPlaylist(name.trim()).createdMessage())
         refreshAll()
     }
+
+    /** Playlists eines Kurators sind sofort öffentlich: das soll er gleich sehen. */
+    private fun PlaylistDto.createdMessage() = if (shared) "Playlist angelegt, für alle sichtbar" else "Playlist angelegt"
 
     fun updatePlaylist(id: Long, name: String? = null, shared: Boolean? = null) = action("Gespeichert") {
         client.updatePlaylist(id, name, shared)
@@ -496,6 +507,7 @@ sealed interface Detail {
     data object Favorites : Detail
     data object Ambient : Detail
     data object Playlists : Detail
+    data object Curated : Detail
 }
 
 enum class LengthFilter(val label: String, val minSeconds: Int?, val maxSeconds: Int?) {

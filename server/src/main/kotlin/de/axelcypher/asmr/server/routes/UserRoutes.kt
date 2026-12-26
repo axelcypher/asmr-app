@@ -47,7 +47,8 @@ fun Route.userRoutes(services: Services) {
 
     get("/users") {
         call.requireAdmin()
-        call.respond(services.users.list().map { it.toDto() })
+        val privatePlaylists = services.playlists.privateCounts()
+        call.respond(services.users.list().map { it.toDto(privatePlaylists[it.id] ?: 0) })
     }
 
     post("/users") {
@@ -62,20 +63,22 @@ fun Route.userRoutes(services: Services) {
         call.respond(HttpStatusCode.Created, user.toDto())
     }
 
-    // Admin-Rolle umschalten bzw. Passwort zurücksetzen (Weboberfläche).
+    // Admin- und Kurator-Rolle umschalten bzw. Passwort zurücksetzen (Weboberfläche).
     patch("/users/{id}") {
         val admin = call.requireAdmin()
         val id = call.longParameter("id")
         services.users.byId(id) ?: throw ApiException(HttpStatusCode.NotFound, "Nicht gefunden")
         val request = call.receive<de.axelcypher.asmr.api.UpdateUserRequest>()
+        if (request.sharePlaylists && request.isCurator != true) {
+            throw ApiException(HttpStatusCode.BadRequest, "sharePlaylists geht nur beim Ernennen zum Kurator")
+        }
+        request.password?.let(::checkPassword)
         request.isAdmin?.let { makeAdmin ->
             if (!makeAdmin && id == admin.id) throw ApiException(HttpStatusCode.BadRequest, "Die eigene Admin-Rolle bleibt")
             services.users.setAdmin(id, makeAdmin)
         }
-        request.password?.let {
-            checkPassword(it)
-            services.users.setPassword(id, it)
-        }
+        request.isCurator?.let { services.users.setCurator(id, it, request.sharePlaylists) }
+        request.password?.let { services.users.setPassword(id, it) }
         call.respond(services.users.byId(id)!!.toDto())
     }
 
@@ -85,6 +88,7 @@ fun Route.userRoutes(services: Services) {
         if (id == admin.id) throw ApiException(HttpStatusCode.BadRequest, "Das eigene Konto kann nicht gelöscht werden")
         services.users.byId(id) ?: notFound()
         services.folderAccess.removeUser(id)
+        services.playlists.removeUser(id)
         services.users.delete(id)
         call.respond(HttpStatusCode.NoContent)
     }

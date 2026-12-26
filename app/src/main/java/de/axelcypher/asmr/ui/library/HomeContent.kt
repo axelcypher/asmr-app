@@ -108,16 +108,18 @@ fun HomeContent(home: HomeDto?, context: CardContext, callbacks: HomeCallbacks, 
             ) { index -> callbacks.onPlay(home.favorites, index) }
         }
 
+        val (curated, playlists) = home.playlists.partition { it.isCurated }
+        if (curated.isNotEmpty()) {
+            item { SectionTitle("Kuratiert") { callbacks.onSeeAll(Detail.Curated) } }
+            item { PlaylistRow(curated, context, callbacks) }
+        }
+
         item { SectionTitle("Playlists") { callbacks.onSeeAll(Detail.Playlists) } }
         item {
-            if (home.playlists.isEmpty()) {
+            if (playlists.isEmpty()) {
                 EmptyHint("Track-Menü → \"Zu Playlist hinzufügen\" legt die erste Playlist an.")
             } else {
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(home.playlists, key = { it.id }) { playlist ->
-                        PlaylistCard(playlist, context, Modifier.width(150.dp)) { callbacks.onPlaylist(playlist) }
-                    }
-                }
+                PlaylistRow(playlists, context, callbacks)
             }
         }
 
@@ -150,6 +152,15 @@ fun HomeContent(home: HomeDto?, context: CardContext, callbacks: HomeCallbacks, 
             }
         }
         item { footer() }
+    }
+}
+
+@Composable
+private fun PlaylistRow(playlists: List<PlaylistDto>, context: CardContext, callbacks: HomeCallbacks) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(playlists, key = { it.id }) { playlist ->
+            PlaylistCard(playlist, context, Modifier.width(150.dp)) { callbacks.onPlaylist(playlist) }
+        }
     }
 }
 
@@ -249,7 +260,7 @@ fun PlaylistCard(playlist: PlaylistDto, context: CardContext, modifier: Modifier
         Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                if (playlist.isMine) (if (playlist.shared) "Geteilt" else "Privat") else "von ${playlist.ownerName}",
+                playlist.status(sharedLabel = "Geteilt"),
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.8f),
                 maxLines = 1,
@@ -259,6 +270,15 @@ fun PlaylistCard(playlist: PlaylistDto, context: CardContext, modifier: Modifier
     }
 }
 
+
+/** Wem die Playlist gehört und wer sie sieht. */
+fun PlaylistDto.status(sharedLabel: String): String = when {
+    isMine && !shared -> "Privat"
+    else -> listOfNotNull(
+        if (!isMine) "von $ownerName" else if (isCurated) "von dir" else sharedLabel,
+        "eingeschränkt".takeIf { restricted },
+    ).joinToString(" · ")
+}
 
 fun parseColor(hex: String): Color =
     runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color(0xFF2F4A48))
