@@ -4,14 +4,19 @@ FROM denoland/deno:bin-2.9.7 AS deno
 FROM eclipse-temurin:21-jre-noble
 
 ARG YTDLP_VERSION=2026.12.12
+ARG GALLERYDL_VERSION=1.32.23
 
 # ffmpeg: Audio extrahieren und Thumbnails konvertieren; deno: JS-Runtime, die yt-dlp für YouTube braucht.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg curl ca-certificates \
+ && apt-get install -y --no-install-recommends ffmpeg curl ca-certificates python3-venv \
  && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /usr/local/bin/yt-dlp \
       "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_linux" \
  && chmod 755 /usr/local/bin/yt-dlp
+# gallery-dl: Beiträge von Patreon und Fansly. Lädt Streams über das Python-Modul von yt-dlp.
+RUN python3 -m venv /opt/gallery-dl \
+ && /opt/gallery-dl/bin/pip install --no-cache-dir "gallery-dl==${GALLERYDL_VERSION}" "yt-dlp==${YTDLP_VERSION}" \
+ && ln -s /opt/gallery-dl/bin/gallery-dl /usr/local/bin/gallery-dl
 COPY --from=deno /deno /usr/local/bin/deno
 
 RUN install -d -o 1000 -g 1000 /data /media

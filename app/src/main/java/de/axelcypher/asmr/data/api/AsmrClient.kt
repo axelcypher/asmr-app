@@ -4,6 +4,7 @@ import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.AccessOverviewDto
 import de.axelcypher.asmr.api.AuthConfigDto
 import de.axelcypher.asmr.api.ChangePasswordRequest
+import de.axelcypher.asmr.api.ConnectSourceRequest
 import de.axelcypher.asmr.api.CreateFolderRequest
 import de.axelcypher.asmr.api.CreateUserRequest
 import de.axelcypher.asmr.api.CreatorDto
@@ -15,6 +16,8 @@ import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
 import de.axelcypher.asmr.api.LoginRequest
 import de.axelcypher.asmr.api.LoginResponse
+import de.axelcypher.asmr.api.SourceAccountDto
+import de.axelcypher.asmr.api.SourceProvider
 import de.axelcypher.asmr.api.SsoExchangeRequest
 import de.axelcypher.asmr.api.UpdateCreatorRequest
 import de.axelcypher.asmr.api.UpdateItemRequest
@@ -24,12 +27,14 @@ import de.axelcypher.asmr.data.settings.SessionStore
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.auth.Auth
 import io.ktor.client.plugins.auth.authProviders
 import io.ktor.client.plugins.auth.providers.BearerAuthProvider
 import io.ktor.client.plugins.auth.providers.BearerTokens
 import io.ktor.client.plugins.auth.providers.bearer
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
@@ -53,6 +58,7 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
     val httpClient = HttpClient(engine) {
         expectSuccess = true
         install(ContentNegotiation) { json(ApiJson) }
+        install(HttpTimeout)
         install(Auth) {
             bearer {
                 loadTokens { sessionStore.current()?.let { BearerTokens(it.token, null) } }
@@ -142,6 +148,22 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
 
     suspend fun deleteUser(id: Long) {
         httpClient.delete("${requireSession().serverUrl}/api/users/$id")
+    }
+
+    // --- Anmeldungen bei Patreon und Fansly ---
+
+    suspend fun sources(): List<SourceAccountDto> = httpClient.get("${requireSession().serverUrl}/api/sources").body()
+
+    suspend fun connectSource(provider: SourceProvider, session: String): SourceAccountDto =
+        httpClient.put("${requireSession().serverUrl}/api/sources/${provider.name}") {
+            contentType(ContentType.Application.Json)
+            setBody(ConnectSourceRequest(session))
+            // Der Server fragt erst bei der Seite nach und wartet dort bis zu 20 Sekunden.
+            timeout { requestTimeoutMillis = 40_000; socketTimeoutMillis = 40_000 }
+        }.body()
+
+    suspend fun disconnectSource(provider: SourceProvider) {
+        httpClient.delete("${requireSession().serverUrl}/api/sources/${provider.name}")
     }
 
     suspend fun scanLibrary() {

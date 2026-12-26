@@ -105,3 +105,11 @@ svg.icon { width: 20px; height: 20px; fill: currentColor; }
 .login input { width: 100%; }
 .bulk { background: var(--primary-soft); border-radius: var(--radius); padding: 10px 12px; }
 audio { width: 100%; }
+
+.import-list td { overflow-wrap: anywhere; }
+@media (max-width: 800px) {
+  .import-list thead { display: none; }
+  .import-list table, .import-list tbody, .import-list tr, .import-list td { display: block; }
+  .import-list tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .import-list td { border: 0; padding: 2px 0; }
+}

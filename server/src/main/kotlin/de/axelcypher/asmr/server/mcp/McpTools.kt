@@ -335,7 +335,7 @@ class McpTools(private val services: Services) {
     private fun imports() = listOf(
         Tool(
             "import_urls",
-            "Clips über den Downloader (yt-dlp: YouTube und viele andere Seiten) in die Bibliothek laden. Läuft im Hintergrund nacheinander; Stand mit get_import.",
+            "Clips über den Downloader (YouTube, Patreon, Fansly und viele andere Seiten) in die Bibliothek laden. Ein Beitrag bei Patreon oder Fansly kann mehrere Tracks ergeben; Abo-Inhalte brauchen eine verbundene Anmeldung (list_source_accounts). Läuft im Hintergrund nacheinander; Stand mit get_import.",
             WRITE,
             listOf(textList("urls", "http(s)-Adressen einzelner Clips, höchstens 50", required = true)),
         ) { a, caller ->
@@ -356,9 +356,18 @@ class McpTools(private val services: Services) {
         },
         Tool("list_imports", "Die letzten 50 Importe mit Status und Fehlern.", READ, emptyList()) { _, caller -> json(get(caller, "/imports")) },
         Tool(
-            "get_import", "Status eines Imports; bei DONE steht in itemId der Track (auch, wenn es ihn schon gab).", READ,
+            "get_import", "Status eines Imports; bei DONE steht in itemId der (erste) Track, auch wenn es ihn schon gab, und in error ein Hinweis, falls Clips des Beitrags fehlen.", READ,
             listOf(integer("importId", "ID des Imports", required = true)),
         ) { a, caller -> json(get(caller, "/imports/${a.requireLong("importId")}")) },
+        Tool(
+            "list_source_accounts",
+            "Ob der Server bei Patreon und Fansly angemeldet ist und ob eine Anmeldung abgelaufen ist. Verbinden kann nur der Benutzer in der App oder der Weboberfläche; nie nach Cookie oder Token fragen.",
+            READ, emptyList(),
+        ) { _, caller -> json(get(caller, "/sources")) },
+        Tool(
+            "disconnect_source_account", "Gespeicherte Anmeldung bei Patreon oder Fansly vom Server löschen.", DESTRUCTIVE,
+            listOf(text("provider", "Seite", required = true, values = listOf("PATREON", "FANSLY"))),
+        ) { a, caller -> done(send(caller, HttpMethod.Delete, "/sources/${a.requireString("provider")}")) },
     )
 
     // --- Ordner und Zugriff ---------------------------------------------------------------------

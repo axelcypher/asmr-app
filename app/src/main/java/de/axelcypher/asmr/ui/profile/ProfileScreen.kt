@@ -35,9 +35,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.axelcypher.asmr.BuildConfig
 import de.axelcypher.asmr.api.UserDto
@@ -53,6 +55,12 @@ fun ProfileScreen(viewModel: ProfileViewModel, onClose: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     BackHandler(onBack = onClose)
+
+    val context = LocalContext.current
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refresh()
+        onPauseOrDispose {}
+    }
 
     Scaffold(
         topBar = {
@@ -79,6 +87,9 @@ fun ProfileScreen(viewModel: ProfileViewModel, onClose: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 PasswordCard(hasPassword = me.hasPassword, busy = state.isBusy, onChange = viewModel::changePassword)
+                if (state.sources.isNotEmpty()) {
+                    SourcesSection(state.sources, state.isBusy, onConnect = { context.startActivity(SourceLoginActivity.intent(context, it)) }, onDisconnect = viewModel::disconnectSource)
+                }
                 if (me.isAdmin) AdminCard(me, state.users, state.isBusy, viewModel)
             }
             OutlinedButton(onClick = viewModel::logout, modifier = Modifier.fillMaxWidth()) { Text("Abmelden") }

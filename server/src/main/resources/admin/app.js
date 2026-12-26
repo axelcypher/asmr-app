@@ -908,17 +908,51 @@ async function renderUsers(el) {
 // ---------------------------------------------------------------------------------------------
 // Importe
 
+const SOURCES = {
+  PATREON: { name: 'Patreon', hint: 'Wert des Cookies "session_id" von patreon.com' },
+  FANSLY: { name: 'Fansly', hint: 'Wert des Headers "authorization" einer Anfrage an apiv3.fansly.com' },
+};
+
+/** Anmeldungen für Abo-Inhalte. Verbunden wird in der App; das Einfügen hier ist der Notweg. */
+function sourcesBox(accounts, after) {
+  return h('div', { class: 'card stack', style: { marginTop: '16px' } },
+    h('h2', {}, 'Anmeldungen für Abo-Inhalte'),
+    h('div', { class: 'muted small' }, 'Am einfachsten in der App unter Profil verbinden. Der Server speichert nur die Sitzung, verschlüsselt, und zeigt sie nie wieder an.'),
+    accounts.map((a) => {
+      const { name, hint } = SOURCES[a.provider];
+      const status = !a.connected ? 'Nicht verbunden'
+        : a.expired ? 'Abgelaufen, bitte in der App neu verbinden'
+          : !a.verified ? 'Gespeichert, aber noch nicht bestätigt. Ob die Sitzung gilt, zeigt der erste Import eines bezahlten Beitrags'
+            : `Verbunden${a.account ? ` als ${a.account}` : ''} seit ${new Date(a.connectedAt).toLocaleDateString('de-DE')}`;
+      return h('div', { class: 'row' },
+        h('div', { class: 'grow' }, name, h('div', { class: 'small muted', style: a.expired ? { color: 'var(--danger)' } : {} }, status)),
+        h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('button', {
+          onclick: async () => {
+            const session = prompt(`${name}: ${hint} einfügen`);
+            if (session && await run(() => api(`/sources/${a.provider}`, { method: 'PUT', body: { session } }), `Anmeldung bei ${name} gespeichert`) !== undefined) after();
+          },
+        }, a.expired ? 'Neue Sitzung einfügen' : 'Sitzung einfügen'),
+        a.connected && h('button', {
+          class: 'danger',
+          onclick: async () => {
+            if (confirm(`${name} trennen?`) && await run(() => api(`/sources/${a.provider}`, { method: 'DELETE' }), `${name} getrennt`) !== undefined) after();
+          },
+        }, 'Trennen')));
+    }));
+}
+
 async function renderImports(el) {
-  const jobs = await api('/imports');
+  const [jobs, sources] = await Promise.all([api('/imports'), state.me?.isAdmin ? api('/sources') : null]);
   const label = { QUEUED: 'Wartet', RUNNING: 'Lädt …', DONE: 'Fertig', FAILED: 'Fehler' };
   clear(el,
     h('h1', {}, 'Importe'),
     importForm(() => renderImports(el)),
-    h('div', { class: 'card', style: { marginTop: '16px' } }, h('table', {},
+    sources && sourcesBox(sources, () => renderImports(el)),
+    h('div', { class: 'card import-list', style: { marginTop: '16px' } }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'URL'), h('th', {}, 'Status'), h('th', {}, 'Gestartet'))),
       h('tbody', {}, jobs.map((j) => h('tr', {},
         h('td', { class: 'small' }, h('a', { href: j.url, target: '_blank', rel: 'noreferrer' }, j.url)),
-        h('td', { class: j.status === 'FAILED' ? 'small' : '' }, label[j.status], j.error && h('div', { class: 'small', style: { color: 'var(--danger)' } }, j.error)),
+        h('td', { class: j.status === 'FAILED' ? 'small' : '' }, label[j.status], j.error && h('div', { class: 'small', style: j.status === 'FAILED' ? { color: 'var(--danger)' } : {} }, j.error)),
         h('td', { class: 'muted small' }, new Date(j.createdAt).toLocaleString('de-DE'))))))),
   );
   if (jobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) {

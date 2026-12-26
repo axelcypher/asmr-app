@@ -1,5 +1,6 @@
 package de.axelcypher.asmr.server.imports
 
+import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
@@ -24,7 +25,7 @@ import kotlin.io.path.exists
 import kotlin.io.path.extension
 import kotlin.io.path.relativeTo
 
-/** Arbeitet Import-Jobs nacheinander ab, damit yt-dlp den Server nicht mit Parallel-Downloads flutet. */
+/** Arbeitet Import-Jobs nacheinander ab, damit die Downloads den Server nicht parallel fluten. */
 class ImportWorker(
     private val imports: ImportStore,
     private val items: ItemStore,
@@ -33,6 +34,8 @@ class ImportWorker(
     private val mediaDir: Path,
     /** Mit dem [de.axelcypher.asmr.server.library.LibraryScanner] geteilt. */
     private val libraryLock: Mutex,
+    /** Grund, warum dieser Import nicht laufen darf; geprüft erst beim Start, weil sich bis dahin etwas ändern kann. */
+    private val refuse: suspend (ImportJobDto) -> String? = { null },
 ) {
     private val log = LoggerFactory.getLogger(ImportWorker::class.java)
     private val queue = Channel<Long>(Channel.UNLIMITED)
@@ -52,12 +55,13 @@ class ImportWorker(
         imports.setStatus(jobId, ImportStatus.RUNNING)
         val workDir = tempDir.resolve("import-$jobId")
         try {
+            refuse(job)?.let { throw DownloadException(it) }
             workDir.deleteRecursively()
             workDir.createDirectories()
-            val download = downloader.download(job.url, workDir)
-            val itemId = store(download)
-            imports.setStatus(jobId, ImportStatus.DONE, itemId = itemId)
-            log.info("Import {} fertig: {} -> Item {}", jobId, job.url, itemId)
+            val downloads = downloader.download(job.url, workDir)
+            val itemIds = downloads.clips.map { store(it) }
+            imports.setStatus(jobId, ImportStatus.DONE, itemId = itemIds.first(), error = downloads.note)
+            log.info("Import {} fertig: {} -> Items {}", jobId, job.url, itemIds)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -108,8 +112,12 @@ class ImportWorker(
      */
     private fun move(source: Path, target: Path): Path {
         val temp = target.resolveSibling(".import.part")
-        Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
-        return Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+        try {
+            Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
+            return Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temp)
+        }
     }
 
     private fun relativePath(file: Path) = file.relativeTo(mediaDir).toString().replace('\\', '/')
@@ -117,7 +125,23 @@ class ImportWorker(
     companion object {
         private val UNSAFE = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
 
+        /** Dateisysteme begrenzen Namen auf 255 Bytes, nicht Zeichen; dazu kommen noch Kennung und Endung. */
+        private const val MAX_NAME_BYTES = 180
+
         fun safeName(value: String): String =
-            value.replace(UNSAFE, "_").trim().trim('.').take(120).ifEmpty { "_" }
+            shortened(value.replace(UNSAFE, "_").trim().trim('.')).ifEmpty { "_" }
+
+        /** Kürzt nur zwischen ganzen Zeichen, ein halbes Emoji ergäbe einen ungültigen Dateinamen. */
+        private fun shortened(name: String): String {
+            var end = 0
+            var bytes = 0
+            while (end < name.length) {
+                val next = name.offsetByCodePoints(end, 1)
+                bytes += name.substring(end, next).toByteArray().size
+                if (next > 120 || bytes > MAX_NAME_BYTES) break
+                end = next
+            }
+            return name.substring(0, end)
+        }
     }
 }

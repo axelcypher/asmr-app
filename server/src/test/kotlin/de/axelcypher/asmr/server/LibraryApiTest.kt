@@ -112,6 +112,7 @@ class LibraryApiTest {
             playlists = playlists,
             triggers = TriggerCatalogStore(db),
             creators = creators,
+            sources = testSources(db),
             worker = ImportWorker(imports, items, Downloader { _, _ -> error("kein Download") }, root.resolve("tmp"), media, lock),
             sso = null,
             scanner = scanner,

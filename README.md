@@ -44,29 +44,48 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
 
 ### Quellen für den Import
 
-Der Import nimmt jede http(s)-Adresse an und reicht sie an yt-dlp weiter; eine eigene Liste erlaubter Seiten
-gibt es nicht. Maßgeblich ist die yt-dlp-Version im Image (`YTDLP_VERSION` im `server/Dockerfile`), alle
+Einzelne Beiträge von Patreon und Fansly lädt [gallery-dl](https://github.com/mikf/gallery-dl), jede andere
+http(s)-Adresse geht an yt-dlp; eine eigene Liste erlaubter Seiten gibt es nicht. Maßgeblich ist die yt-dlp-Version im Image (`YTDLP_VERSION` im `server/Dockerfile`), alle
 Seiten zeigt `yt-dlp --list-extractors` oder die
 [Liste von yt-dlp](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
 
-Der Server meldet sich nirgends an (keine Cookies, keine Zugangsdaten). Es geht also nur, was ohne Login
-abrufbar ist.
+Angemeldet ist der Server höchstens bei Patreon und Fansly (siehe [Abo-Inhalte](#abo-inhalte-von-patreon-und-fansly)).
+Überall sonst geht nur, was ohne Login abrufbar ist.
 
 | Quelle | Import |
 | --- | --- |
 | YouTube | ja, öffentliche Videos; im Betrieb genutzt. Einzelne Videos scheitern mit `HTTP Error 403` |
-| Patreon | nur öffentliche Beiträge (`patreon.com/posts/…`) mit Audio oder Video. Beiträge nur für Mitglieder gehen nicht, auch nicht mit eigenem Abo |
+| Patreon | einzelne Beiträge (`patreon.com/posts/…`) mit allen Clips; öffentliche ohne, Abo-Inhalte mit verbundenem Konto. Eingebettete Player (YouTube, Vimeo) über yt-dlp |
+| Fansly | einzelne Beiträge (`fansly.com/post/…`) mit allen Clips, nur mit verbundenem Konto |
 | SoundCloud, Soundgasm, Bandcamp, Mixcloud, Audiomack | von yt-dlp unterstützt |
 | Vimeo, Dailymotion, Twitch, TikTok, Bilibili, Niconico, Rumble, Reddit, X, Instagram, Facebook | von yt-dlp unterstützt; manche Inhalte brauchen einen Login und gehen dann nicht |
 | Direkter Link auf eine Audio- oder Videodatei, Seiten mit eingebettetem Player | meistens, über den allgemeinen Extraktor |
 | Spotify, Deezer, Amazon Music und andere Dienste mit Kopierschutz (DRM) | nein |
-| Fansly, OnlyFans | nein, yt-dlp kennt sie nicht |
+| OnlyFans | nein |
 
-Pro Adresse entsteht höchstens ein Track. Enthält ein Beitrag mehrere Dateien (bei Patreon üblich) oder zeigt
-die Adresse auf eine Playlist, werden die übrigen nicht importiert, auch wenn der Import als fertig gilt.
+Außer bei Patreon und Fansly entsteht pro Adresse höchstens ein Track. Zeigt sie auf eine Playlist, werden die
+übrigen Einträge nicht importiert, auch wenn der Import als fertig gilt.
 
 Was nicht geht, im Browser herunterladen und die Datei per `POST /api/uploads` hochladen oder in den
 Medienordner legen.
+
+### Abo-Inhalte von Patreon und Fansly
+
+Ein Admin verbindet sein Konto in der App unter Profil → Abo-Inhalte: Die App öffnet die echte Anmeldeseite und
+gibt danach nur die Sitzung an den Server (bei Patreon das Cookie `session_id`, bei Fansly den Header
+`authorization`). „Mit Google anmelden“ funktioniert in diesem Fenster meist nicht. Als Notweg nimmt die
+Weboberfläche unter Importe die Sitzung von Hand entgegen.
+
+- **Speicherung:** verschlüsselt (AES-256-GCM) in der Datenbank, der Schlüssel liegt in `source-accounts.key` im
+  Datenordner. Ein Datenbank-Dump allein reicht also nicht, eine Kopie des ganzen Datenordners schon. Fehlt die
+  Datei nach einer Wiederherstellung, muss neu verbunden werden. API und MCP zeigen nur den Stand, nie die Sitzung.
+- **Rechte:** Verbinden, trennen und mit einem verbundenen Konto importieren dürfen nur Admins. Importierte Clips
+  liegen im Ordner des Creators und sind so sichtbar wie jeder andere Ordner.
+- **Umfang:** Es kommt nur, was das Konto selbst ansehen darf und was Ton hat. Fansly-Vorschauen zählen nicht als
+  Ersatz für den Clip, Kopierschutz wird nicht umgangen. Fehlen Clips eines Beitrags, steht das beim Import.
+- **Abgelaufen:** Lehnt die Seite die Sitzung ab, zeigen App, Weboberfläche und `list_source_accounts` das an.
+- **Scheitern plötzlich alle Importe einer Seite,** hat sie vermutlich etwas geändert: `GALLERYDL_VERSION` im
+  `server/Dockerfile` erhöhen.
 
 ### Zugang für Agenten (MCP)
 
@@ -117,6 +136,7 @@ Im Provider (Authentik) als Redirect-URI eintragen: `https://<host>/api/auth/sso
 | `ASMR_MEDIA_DIR` | Audiodateien und Cover | `/media` |
 | `ASMR_PUBLIC_URL` | öffentliche Basis-URL, Pflicht für SSO; Basis der Links für Agenten, sonst zählt die Adresse der Anfrage | – |
 | `ASMR_YTDLP` | Pfad zu yt-dlp | `yt-dlp` |
+| `ASMR_GALLERYDL` | Pfad zu gallery-dl | `gallery-dl` |
 | `ASMR_AGENT_API_KEY` | Schlüssel für Agenten, mindestens 32 Zeichen; leer schaltet den Zugang ab. Auch als Datei über `ASMR_AGENT_API_KEY_FILE` | – |
 | `ASMR_AGENT_USER` | Konto, als das der Schlüssel handelt; fehlt es, legt der Server es als Admin ohne Passwort an | `agent` |
 | `ASMR_MAX_UPLOAD_MB` | größte Datei beim Hochladen | `2048` |
@@ -191,7 +211,6 @@ Resource Sync auf `vm-docker-01`. Dafür braucht das Repo das Secret `GITOPS_DEP
 ## Offene Fragen
 
 - Fortschritt merken: nur für lange Items (etwa > 30 min)?
-- Patreon-Beiträge nur für Mitglieder importieren (bräuchte die Cookies eines angemeldeten Kontos)?
 
 ## Entwicklung
 

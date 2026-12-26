@@ -195,6 +195,16 @@ class Database private constructor(private val connection: Connection) {
             ALTER TABLE items ADD COLUMN is_rated INTEGER NOT NULL DEFAULT 0;
             UPDATE items SET is_rated = 1 WHERE id IN (SELECT item_id FROM item_tags WHERE level <> 5)
             """,
+            """
+            CREATE TABLE source_accounts (
+                provider TEXT PRIMARY KEY,
+                secret TEXT NOT NULL,
+                account TEXT,
+                connected_at INTEGER NOT NULL,
+                expired INTEGER NOT NULL DEFAULT 0,
+                verified INTEGER NOT NULL DEFAULT 0
+            )
+            """,
         )
     }
 }

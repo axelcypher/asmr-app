@@ -6,6 +6,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
@@ -24,41 +25,70 @@ data class SourceInfo(
 
 data class Download(val audio: Path, val cover: Path?, val info: SourceInfo)
 
+/** Alle Clips einer Adresse; [note] sagt, was davon fehlt. */
+data class Downloads(val clips: List<Download>, val note: String? = null)
+
 fun interface Downloader {
-    /** Lädt Audio, Cover und Metadaten nach [targetDir]. */
-    suspend fun download(url: String, targetDir: Path): Download
+    /** Lädt Audio, Cover und Metadaten nach [targetDir]; mindestens ein Clip, sonst [DownloadException]. */
+    suspend fun download(url: String, targetDir: Path): Downloads
 }
 
 class DownloadException(message: String) : Exception(message)
 
+internal data class ToolResult(val exitCode: Int, val output: String)
+
+/** Startet ein Ladeprogramm, gibt ihm [stdin] und sammelt seine Ausgabe; nach [timeoutMinutes] wird es beendet. */
+internal suspend fun runTool(command: List<String>, stdin: String = "", workDir: Path? = null, timeoutMinutes: Long = 240): ToolResult =
+    runInterruptible(Dispatchers.IO) {
+        val process = ProcessBuilder(command).directory(workDir?.toFile()).redirectErrorStream(true).start()
+        // Der Wächter beendet einen hängenden Prozess und damit auch das Lesen der Ausgabe.
+        val watchdog = CompletableFuture.supplyAsync(
+            { process.descendants().forEach(ProcessHandle::destroyForcibly); process.destroyForcibly() },
+            CompletableFuture.delayedExecutor(timeoutMinutes, TimeUnit.MINUTES),
+        )
+        try {
+            // Beendet sich das Programm vor dem Lesen, zählt seine Ausgabe, nicht die geplatzte Pipe.
+            runCatching { process.outputStream.use { it.write(stdin.toByteArray()) } }
+            val output = process.inputStream.bufferedReader().readText()
+            val exit = process.waitFor()
+            if (watchdog.isDone) {
+                throw DownloadException("${Path.of(command.first()).name} hat nach $timeoutMinutes Minuten abgebrochen")
+            }
+            ToolResult(exit, output)
+        } finally {
+            watchdog.cancel(false)
+            process.destroyForcibly()
+        }
+    }
+
 /** Lädt mit yt-dlp nur die Audiospur (ohne Neukodierung) samt Thumbnail und Info-JSON. */
 class YtDlpDownloader(private val executable: String) : Downloader {
 
-    override suspend fun download(url: String, targetDir: Path): Download = runInterruptible(Dispatchers.IO) {
-        val process = ProcessBuilder(
-            executable,
-            "--no-playlist",
-            "--no-progress",
-            "--format", "bestaudio/best",
-            "--extract-audio",
-            "--write-thumbnail",
-            "--convert-thumbnails", "jpg",
-            "--write-info-json",
-            "--output", targetDir.resolve("media.%(ext)s").toString(),
-            "--",
-            url,
-        ).redirectErrorStream(true).start()
+    override suspend fun download(url: String, targetDir: Path) = Downloads(listOf(downloadOne(url, targetDir)))
 
-        val output = process.inputStream.bufferedReader().readText()
-        if (!process.waitFor(TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
-            process.destroyForcibly()
-            throw DownloadException("yt-dlp hat nach $TIMEOUT_MINUTES Minuten abgebrochen")
-        }
-        if (process.exitValue() != 0) {
-            val reason = output.lines().lastOrNull { it.startsWith("ERROR") } ?: output.takeLast(500)
+    /** [referer] brauchen eingebettete Player, die nur auf bestimmten Seiten laufen. */
+    suspend fun downloadOne(url: String, targetDir: Path, referer: String? = null): Download {
+        val result = runTool(
+            buildList {
+                add(executable)
+                add("--no-playlist")
+                add("--no-progress")
+                referer?.let { addAll(listOf("--referer", it)) }
+                addAll(listOf("--format", "bestaudio/best"))
+                add("--extract-audio")
+                add("--write-thumbnail")
+                addAll(listOf("--convert-thumbnails", "jpg"))
+                add("--write-info-json")
+                addAll(listOf("--output", targetDir.resolve("media.%(ext)s").toString()))
+                add("--")
+                add(url)
+            },
+        )
+        if (result.exitCode != 0) {
+            val reason = result.output.lines().lastOrNull { it.startsWith("ERROR") } ?: result.output.takeLast(500)
             throw DownloadException(reason.trim())
         }
-        collect(targetDir)
+        return collect(targetDir)
     }
 
     private fun collect(dir: Path): Download {
@@ -94,9 +124,5 @@ class YtDlpDownloader(private val executable: String) : Downloader {
             tags = tags,
             webpageUrl = webpageUrl,
         )
-    }
-
-    private companion object {
-        const val TIMEOUT_MINUTES = 60L
     }
 }
