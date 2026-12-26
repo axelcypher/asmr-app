@@ -24,6 +24,8 @@ class PostInventory private constructor(
     val missingAttachments: Int = 0,
     /** Clips im Anhang älterer Patreon-Beiträge; ob sie ladbar sind, zeigt erst der Versuch. */
     val oldAttachments: List<OldAttachment> = emptyList(),
+    /** Was als Anhang oder Hauptdatei schon geladen wird, auch wenn es im Text noch einmal vorkommt. */
+    val attachmentIds: Set<String> = emptySet(),
     val hasArchive: Boolean = false,
 ) {
     class OldAttachment(val name: String, val url: String)
@@ -84,7 +86,10 @@ class PostInventory private constructor(
                 .map { OldAttachment(it["name"].text().orEmpty(), it["url"].text().orEmpty()) }
             fun extension(name: String?) = name.orEmpty().substringAfterLast('.', "").lowercase()
             val names = attachments.map { it["file_name"].text() } + old.map { it.name } + post["data"]["attributes"]["post_file"]["name"].text()
+            val attachmentIds = post["data"]["relationships"]["attachments_media"]["data"].items().mapNotNull { it["id"].text() } +
+                post["data"]["attributes"]["post_file"]["media_id"].text()
             return PostInventory(
+                attachmentIds = attachmentIds.filterNotNull().toSet(),
                 missingAttachments = attachments.count {
                     it["download_url"].text() == null && extension(it["file_name"].text()) !in GalleryDlDownloader.SKIPPED_EXTENSIONS
                 },

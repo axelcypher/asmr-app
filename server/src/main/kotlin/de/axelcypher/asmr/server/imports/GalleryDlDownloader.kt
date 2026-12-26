@@ -21,6 +21,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.addJsonObject
+import io.ktor.http.Url
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
@@ -68,6 +69,7 @@ class GalleryDlDownloader(
             stdin = config(provider, session, dir).toString(),
             // Hierhin schreibt gallery-dl die Antworten der Seite (ohne Kopfzeilen), siehe PostInventory.
             workDir = pages,
+            timeoutMinutes = POST_MINUTES,
         )
         val reason = if (result.exitCode != 0) errorLine(result.output, session) else null
         if (reason != null && "401 Unauthorized" in reason && session != null) {
@@ -90,8 +92,10 @@ class GalleryDlDownloader(
         val found = withContext(Dispatchers.IO) { collect(post, meta, dir, inventory) }
         val clips = found.clips.toMutableList()
         val broken = FAILED_FILE.findAll(result.output).count { !isImage(it.groupValues[1]) }
-        // Ein alter Anhang kann in beiden Zahlen stecken, deshalb die größere statt der Summe.
-        var failed = inventory.missingAttachments + maxOf(broken, inventory.oldAttachments.count { it.url !in found.loaded && it.name !in found.loaded })
+        val missing = inventory.oldAttachments.count { it.url !in found.loaded && it.name.lowercase() !in found.loaded } +
+            contentMedia(meta).count { it !in found.mediaIds && it !in inventory.attachmentIds }
+        // Dieselbe Datei kann in beiden Zahlen stecken, deshalb die größere statt der Summe.
+        var failed = inventory.missingAttachments + maxOf(broken, missing)
         if (provider == SourceProvider.FANSLY) {
             // gallery-dl übergeht Medien ohne Bildmaße wie reine Tonspuren; ihre Adresse steht in der Antwort.
             val rest = inventory.media.filter { it.accessible && it.id !in found.mediaIds }
@@ -101,12 +105,14 @@ class GalleryDlDownloader(
                 if (clip == null) failed++ else clips += clip.copy(info = postInfo(post, meta).copy(id = "${post.id}-${media.id}", durationSeconds = clip.info.durationSeconds))
             }
         }
-        val embed = embedUrl(meta, only = clips.isEmpty() && failed == 0)
-        var embedError: String? = null
-        if (embed != null) {
-            val dirForEmbed = targetDir.resolve("embed").createDirectories()
+        val players = players(meta)
+        val embeds = listOfNotNull(embedUrl(meta, only = clips.isEmpty() && failed == 0)) + players.filter { EMBED_SITE.containsMatchIn(it) }
+        var embedError = if (players.all { EMBED_SITE.containsMatchIn(it) }) null else "Der Beitrag enthält einen Player, den der Server nicht kennt"
+        embeds.distinct().forEachIndexed { index, embed ->
+            val dirForEmbed = targetDir.resolve("embed-$index").createDirectories()
             try {
                 val clip = ytDlp.downloadOne(embed, dirForEmbed, referer = PATREON_REFERER)
+                if (clips.any { it.info.extractor == clip.info.extractor && it.info.id == clip.info.id }) return@forEachIndexed
                 // Behält die Kennung der eingebetteten Seite: dasselbe Video kommt so nicht doppelt.
                 clips += clip.copy(
                     info = postInfo(post, meta).copy(extractor = clip.info.extractor, id = clip.info.id, durationSeconds = clip.info.durationSeconds),
@@ -141,10 +147,11 @@ class GalleryDlDownloader(
             count(locked, "1 Clip fehlt", "$locked Clips fehlen")
                 ?.plus(if (expired) ": die Anmeldung ist abgelaufen" else ": für dein Konto nicht freigeschaltet"),
             count(failed, "1 Clip ließ sich nicht laden", "$failed Clips ließen sich nicht laden")?.plus(", bitte noch einmal importieren"),
-            "Das eingebettete Video ließ sich nicht laden".takeIf { embedError != null },
+            "Ein eingebettetes Video ließ sich nicht laden".takeIf { embedError != null },
             count(found.unreadable, "1 Datei ist", "${found.unreadable} Dateien sind")?.plus(" defekt oder in einem unbekannten Format"),
             count(found.silent, "1 Datei ohne Ton ausgelassen", "${found.silent} Dateien ohne Ton ausgelassen"),
             "Ein Archiv (z.B. ZIP) im Beitrag entpackt der Server nicht".takeIf { inventory.hasArchive },
+            UNKNOWN_BLOCK.find(result.output)?.let { "Vielleicht fehlt etwas, der Beitrag enthält einen unbekannten Baustein (${it.groupValues[1]})" },
             reason?.takeIf { failed == 0 }?.let { "Vielleicht unvollständig: $it" },
         )
         return Downloads(numbered(clips), notes.joinToString(". ").ifEmpty { null })
@@ -163,6 +170,7 @@ class GalleryDlDownloader(
             put("filename", "{num:>03}.{extension}")
             put("cookies-update", false)
             put("write-pages", true)
+            put("url-metadata", SOURCE_URL)
             putJsonArray("postprocessors") {
                 addJsonObject { put("name", "metadata"); put("event", "post"); put("filename", POST_FILE) }
                 addJsonObject { put("name", "metadata") }
@@ -196,7 +204,7 @@ class GalleryDlDownloader(
         val silent: Int,
         val unreadable: Int,
         val mediaIds: Set<String>,
-        /** Adressen und Namen der geladenen Dateien. */
+        /** Adressen und Namen (klein geschrieben) der geladenen Dateien. */
         val loaded: Set<String>,
     )
 
@@ -211,22 +219,27 @@ class GalleryDlDownloader(
         val base = postInfo(post, meta)
         // Auch der Name zählt: eine Datei, die zugleich Hauptdatei ist, holt gallery-dl nur einmal.
         val loaded = media.flatMap { (file, info) ->
-            listOfNotNull(info["file"]["url"].text(), info["filename"].text()?.let { "$it.${file.extension}" })
+            listOfNotNull(info["file"]["url"].text(), info["filename"].text()?.let { "$it.${file.extension}".lowercase() })
         }.toSet()
         val mediaIds = mutableSetOf<String>()
         val fileIds = mutableMapOf<String, Int>()
         var silent = 0
         var unreadable = 0
         val clips = media.mapNotNull { (source, info) ->
-            val mediaId = info["file"]["id"].text()?.let { inventory.mediaIdByFile[it] ?: it }
-            mediaId?.let(mediaIds::add)
+            val mediaId = if (post.provider == SourceProvider.FANSLY) {
+                info["file"]["id"].text()?.let { inventory.mediaIdByFile[it] ?: it }
+            } else {
+                patreonMediaId(info)
+            }
+            // Dasselbe Video kann Hauptdatei sein und noch einmal im Text stehen.
+            if (mediaId != null && !mediaIds.add(mediaId)) return@mapNotNull null
             val audio = when (val sound = extractAudio(source)) {
                 is Sound.Found -> sound.file
                 Sound.Silent -> null.also { silent++ }
                 Sound.Unreadable -> null.also { unreadable++ }
             } ?: return@mapNotNull null
             val name = source.nameWithoutExtension
-            val fileId = (if (post.provider == SourceProvider.FANSLY) mediaId else patreonFileId(info)) ?: name
+            val fileId = (if (post.provider == SourceProvider.FANSLY) mediaId else patreonFileId(info, mediaId)) ?: name
             // Zwei Dateien mit derselben Kennung wären sonst ein Clip, und einer ginge still verloren.
             val copy = fileIds.merge(fileId, 1, Int::plus)
             val cover = dir.resolve("cover-$name.jpg").takeIf {
@@ -263,10 +276,25 @@ class GalleryDlDownloader(
     }
 
     /** Kennung der Datei, an der ein zweiter Import den Clip wiedererkennt, egal an welcher Stelle er steht. */
-    private fun patreonFileId(info: JsonElement): String? = info["hash"].text()?.take(12)
-        ?: info["file"]["media_id"].text()
+    private fun patreonFileId(info: JsonElement, mediaId: String?): String? = info["hash"].text()?.take(12)
+        ?: mediaId
+        ?: (info["file"]["url"].text() ?: info["file"]["download_url"].text() ?: info[SOURCE_URL].text())?.let { sha256Hex(stableUrl(it)).take(12) }
+
+    private fun patreonMediaId(info: JsonElement): String? = info["file"]["media_id"].text()
         ?: info["file"]["data"]["id"].text()
-        ?: (info["file"]["url"].text() ?: info["file"]["download_url"].text())?.let { sha256Hex(stableUrl(it)).take(12) }
+        ?: info[SOURCE_URL].text()?.let { MEDIA_URL.find(it)?.groupValues?.get(1) }
+
+    /** Kennungen der Audios und Videos im Text eines Patreon-Beitrags. */
+    private fun contentMedia(meta: JsonElement): Set<String> = MEDIA_TAG.findAll(meta["content"].text().orEmpty())
+        .mapNotNull { MEDIA_URL.find(it.groupValues[1])?.groupValues?.get(1) }.toSet()
+
+    /** Adressen der Player (iframes) im Text eines Patreon-Beitrags. */
+    private fun players(meta: JsonElement): List<String> = PLAYER_TAG.findAll(meta["content"].text().orEmpty())
+        .map { it.groupValues[1].replace("&amp;", "&").let { url -> if (url.startsWith("//")) "https:$url" else url } }
+        // Embedly ist nur eine Hülle, die eigentliche Adresse steckt darin.
+        .map { url -> if ("embedly.com/" in url) runCatching { Url(url).parameters["src"] }.getOrNull() ?: url else url }
+        .map { if (it.startsWith("//")) "https:$it" else it }
+        .toList()
 
     /** Ohne Signatur und Ablaufzeit. Alte Anhänge (`/file?h=…&i=…`) unterscheiden sich nur in diesen beiden Werten. */
     private fun stableUrl(url: String): String =
@@ -387,6 +415,10 @@ class GalleryDlDownloader(
 
     internal companion object {
         private const val POST_FILE = "post.json"
+        private const val SOURCE_URL = "source_url"
+
+        /** Mehrere stundenlange Clips brauchen ihre Zeit; hängende Verbindungen beendet gallery-dl selbst. */
+        private const val POST_MINUTES = 180L
         private const val PROBE_SECONDS = 60L
         private const val CONVERT_SECONDS = 1800L
         private const val IMPORT_FORMATS = "$MEDIA_FORMATS,avi,asf,flv,aiff"
@@ -400,7 +432,11 @@ class GalleryDlDownloader(
             mapOf("aac" to "m4a", "alac" to "m4a", "mp3" to "mp3", "opus" to "opus", "vorbis" to "ogg", "flac" to "flac")
 
         private const val PATREON_REFERER = "https://www.patreon.com/"
-        private val HTTP_ERROR = Regex("'(\\d{3}) ")
+        private val HTTP_ERROR = Regex("['(](\\d{3}) ")
+        private val MEDIA_URL = Regex("patreon\\.com/api/(?:video|media)/([\\w-]+)")
+        private val MEDIA_TAG = Regex("<(?:video|audio)\\b[^>]*?\\ssrc=\"([^\"]+)")
+        private val PLAYER_TAG = Regex("<iframe\\b[^>]*?\\ssrc=\"([^\"]+)")
+        private val UNKNOWN_BLOCK = Regex("\\[tiptap]\\[warning] Unsupported content type '([\\w-]+)'")
         private val FAILED_FILE = Regex("Failed to download (\\S+)")
         private val VIMEO = Regex("^https://(?:www\\.)?vimeo\\.com/(\\d+)(?:/([\\da-f]+))?")
         private val EMBED_SITE = Regex("^https://(?:[\\w-]+\\.)*(?:youtube\\.com|youtu\\.be|vimeo\\.com|soundcloud\\.com|bandcamp\\.com|dailymotion\\.com|streamable\\.com|vids\\.io)/")

@@ -238,6 +238,24 @@ class SourcesTest {
     }
 
     @Test
+    fun `clips im text eines patreon beitrags`() = runBlocking {
+        sources.connect(patreon, "abc")
+        fun video(id: String) = """{"type":"content","file":{"media_id":""},"source_url":"ytdl:https://www.patreon.com/api/video/$id/video.m3u8"}"""
+        val html = """<video src=\"https://www.patreon.com/api/video/11/video.m3u8\" x></video><audio src=\"https://www.patreon.com/api/media/12\"></audio>"""
+        val result = fake(
+            listOf(
+                json("post.json", """{"id":5,"title":"Rain","content":"$html"}"""),
+                tone("001.m4a"), json("001.m4a.json", """{"type":"postfile","file":{"media_id":"11","url":"https://stream.mux.com/x.m3u8"}}"""),
+                tone("002.m4a"), json("002.m4a.json", video("11")),
+                tone("003.m4a"), json("003.m4a.json", video("13")),
+                "echo \"[tiptap][warning] Unsupported content type 'embed'\"",
+            ).joinToString("\n"),
+        ).download("https://www.patreon.com/posts/5", work())
+        assertEquals(listOf("5-11", "5-13"), result.clips.map { it.info.id })
+        assertEquals("1 Clip ließ sich nicht laden, bitte noch einmal importieren. Vielleicht fehlt etwas, der Beitrag enthält einen unbekannten Baustein (embed)", result.note)
+    }
+
+    @Test
     fun `oeffentlicher beitrag bestaetigt keine patreon sitzung`() = runBlocking {
         state = SessionState.Unknown
         sources.connect(patreon, "abc")
@@ -345,6 +363,11 @@ class SourcesTest {
         assertTrue(
             "nur Videos ohne Ton" in failure(fanslyPost, listOf(json("post.json", """{"id":"9"}"""), silent, json("001.mp4.json", """{"num":1}""")).joinToString("\n")),
         )
+        assertTrue("für einen Bot" in runBlocking {
+            state = SessionState.Unknown
+            sources.connect(patreon, "neu")
+            failure(patreonPost, "echo \"[patreon][error] ChallengeError: Cloudflare challenge (403 Forbidden) for 'https://x'\"; exit 8")
+        })
         val redacted = failure(fanslyPost, "echo \"[fansly][error] 500 for 'https://cdn/x.mp4?Policy=abc&Signature=s' geheimes-token\"; exit 4")
         assertEquals("500 for 'https://cdn/x.mp4?…' ***", redacted)
     }
