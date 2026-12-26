@@ -131,6 +131,9 @@ dialog::backdrop { background: #000a; }
 .skip-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }
 .skip-steps { display: flex; align-items: center; justify-content: center; gap: 4px; }
 .skip-now { min-width: 76px; text-align: center; font-variant-numeric: tabular-nums; }
+.skip-hint { display: flex; align-items: center; gap: 8px; }
+.skip-hint[hidden] { display: none; }
+.skip-hint button { white-space: nowrap; }
 .skip-row { display: flex; align-items: center; gap: 3px; padding: 4px 0; white-space: nowrap; }
 .skip-row .check { margin-left: auto; }
 .skip-row button.plain { padding: 5px 4px; }
@@ -140,6 +143,10 @@ dialog::backdrop { background: #000a; }
 .skips input.time { flex: 0 1 88px; width: 88px; padding: 5px 6px; font-variant-numeric: tabular-nums; }
 .skips input.number { width: 52px; padding: 5px 8px; }
 button.plain { background: none; border-color: transparent; padding: 5px 7px; color: var(--primary); }
+@media (max-width: 480px) {
+  .skip-row { flex-wrap: wrap; }
+  .skips input.time { width: 82px; flex-basis: 82px; padding: 5px 4px; }
+}
 
 /* Abos: offene Liste, nur feine Linien */
 .feed-head h1 { margin: 0; }

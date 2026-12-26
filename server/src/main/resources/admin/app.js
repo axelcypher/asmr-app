@@ -509,14 +509,16 @@ function skipEditor(item, audio) {
   const position = h('span', { class: 'skip-now' });
   const summary = h('span', { class: 'muted small' });
   const list = h('div', { class: 'skip-list' });
-  const hint = h('p', { class: 'muted small' }, '„hier“ übernimmt die Stelle, an der die Wiedergabe steht.');
   const removeAll = h('button', { class: 'plain small', onclick: () => { skips = []; draw(); } }, 'Alle entfernen');
+  const hint = h('div', { class: 'skip-hint' },
+    h('span', { class: 'muted small grow' }, '„hier“ übernimmt die Stelle, an der die Wiedergabe steht.'), removeAll);
   const preview = h('input', { type: 'checkbox', checked: true });
 
   // Wer selbst in einen markierten Teil springt, will ihn hören: dort greift das Überspringen dann nicht.
   let wanted = null;
   let ownJump = false;
-  const jump = (seconds) => { ownJump = true; audio.currentTime = seconds; };
+  // Vor dem Laden löst ein Sprung an den Anfang kein seeking aus.
+  const jump = (seconds) => { ownJump = audio.readyState > 0 || seconds > 0; audio.currentTime = seconds; };
   const goTo = (seconds) => { audio.currentTime = Math.min(Math.max(0, seconds), length() || Infinity); moveHead(); };
   const skipAt = (seconds) => complete().find((s) => seconds >= s.startSeconds && seconds < s.endSeconds - 0.05);
   audio.addEventListener('seeking', () => {
@@ -675,7 +677,6 @@ function skipEditor(item, audio) {
         h('button', { title: 'Ab der aktuellen Stelle bis zum Ende überspringen', onclick: () => add(now(), length()) }, 'Ab hier bis Ende')),
       hint,
       list,
-      removeAll,
       h('label', { class: 'check small' }, preview, 'Beim Anhören schon überspringen'),
       h('div', { class: 'row small' }, search, 'ab', minimum, 's, leiser als', threshold, 'dB')),
     changed,
