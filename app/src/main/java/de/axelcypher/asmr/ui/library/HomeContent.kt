@@ -121,7 +121,7 @@ fun HomeContent(home: HomeDto?, context: CardContext, callbacks: HomeCallbacks, 
             }
         }
 
-        // Ambiente: eigene Kategorien (Regen, Rauschen, …) mit Bild; ihre Sounds werden zur zweiten Spur.
+        // Ambiente: eigene Kategorien (Regen, Rauschen, …) mit Bild; ihre Sounds werden zur Zusatzspur.
         if (home.ambientCategories.isNotEmpty() || context.isAdmin) {
             item {
                 SectionTitle("Ambiente", action = if (context.isAdmin) "+ Neu" else null) { callbacks.onNewCategory(true) }

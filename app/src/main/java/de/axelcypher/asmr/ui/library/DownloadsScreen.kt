@@ -40,7 +40,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.playback.LAYER_COUNT
 import de.axelcypher.asmr.playback.OfflineStore
+import de.axelcypher.asmr.playback.trackNumber
 import de.axelcypher.asmr.ui.AppIcons
 import de.axelcypher.asmr.ui.formatDuration
 
@@ -50,7 +52,7 @@ import de.axelcypher.asmr.ui.formatDuration
 fun DownloadsScreen(
     offline: OfflineStore,
     onPlay: (List<ItemDto>, Int) -> Unit,
-    onAmbient: (ItemDto) -> Unit,
+    onLayer: (slot: Int, ItemDto) -> Unit,
     onClose: () -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
@@ -82,7 +84,7 @@ fun DownloadsScreen(
             modifier = Modifier.padding(padding),
         ) {
             itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                DownloadedCard(item, offline, onPlay = { onPlay(items, index) }, onAmbient = { onAmbient(item) })
+                DownloadedCard(item, offline, onPlay = { onPlay(items, index) }, onLayer = { onLayer(it, item) })
             }
         }
     }
@@ -90,7 +92,7 @@ fun DownloadsScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DownloadedCard(item: ItemDto, offline: OfflineStore, onPlay: () -> Unit, onAmbient: () -> Unit) {
+private fun DownloadedCard(item: ItemDto, offline: OfflineStore, onPlay: () -> Unit, onLayer: (slot: Int) -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     Column(
         Modifier.combinedClickable(onClick = onPlay, onLongClick = { menuOpen = true }),
@@ -109,7 +111,12 @@ private fun DownloadedCard(item: ItemDto, offline: OfflineStore, onPlay: () -> U
                 AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(text = { Text("Als Ambient-Spur") }, onClick = { menuOpen = false; onAmbient() })
+                repeat(LAYER_COUNT) { slot ->
+                    DropdownMenuItem(
+                        text = { Text("Als Spur ${trackNumber(slot)} dazulegen") },
+                        onClick = { menuOpen = false; onLayer(slot) },
+                    )
+                }
                 DropdownMenuItem(text = { Text("Download entfernen") }, onClick = { menuOpen = false; offline.remove(item.id) })
             }
         }

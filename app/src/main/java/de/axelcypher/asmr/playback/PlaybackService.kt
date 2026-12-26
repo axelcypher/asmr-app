@@ -28,7 +28,7 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, engine.mainPlayer)
+        session = MediaSession.Builder(this, engine.sessionPlayer)
             .setSessionActivity(openApp)
             // Cover brauchen das Session-Token, deshalb dieselbe DataSource wie fürs Audio.
             .setBitmapLoader(

@@ -52,7 +52,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,13 +68,16 @@ import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.data.settings.UpdateChannel
 import de.axelcypher.asmr.playback.OfflineStore
 import de.axelcypher.asmr.playback.PlaybackEngine
+import de.axelcypher.asmr.playback.trackNumber
 import de.axelcypher.asmr.ui.AppIcons
 import de.axelcypher.asmr.ui.creator.CreatorSheet
 import de.axelcypher.asmr.ui.imports.ImportDialog
 import de.axelcypher.asmr.ui.imports.ImportsSheet
+import de.axelcypher.asmr.ui.player.LayerPickerSheet
 import de.axelcypher.asmr.ui.player.NowPlayingBar
 import de.axelcypher.asmr.ui.player.PlayerScreen
 import de.axelcypher.asmr.ui.player.Tab
+import de.axelcypher.asmr.ui.player.scrim
 import de.axelcypher.asmr.ui.profile.ProfileScreen
 import de.axelcypher.asmr.ui.profile.ProfileViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,6 +97,8 @@ private sealed interface LibraryDialog {
     data class CategoryEdit(val category: CategoryDto?, val ambient: Boolean = category?.isAmbient == true) : LibraryDialog
     data class Membership(val title: String, val itemId: Long?, val folder: String?) : LibraryDialog
     data class RenamePlaylist(val playlist: PlaylistDto) : LibraryDialog
+    /** Sound für eine Zusatzspur aussuchen (Platz 0 ist Spur 2). */
+    data class PickLayer(val slot: Int) : LibraryDialog
     data class DeletePlaylist(val playlist: PlaylistDto) : LibraryDialog
 }
 
@@ -116,6 +123,7 @@ fun LibraryScreen(
     var tab by rememberSaveable { mutableStateOf(Tab.Library) }
     var folderView by rememberSaveable { mutableStateOf(false) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var tracksOpen by remember { mutableStateOf(false) }
     var showDownloads by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<LibraryDialog?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -143,15 +151,30 @@ fun LibraryScreen(
     }
     fun playAmbient(item: ItemDto) {
         askNotifications()
-        engine.playAmbient(item)
+        engine.playAmbient(item)?.let { slot -> viewModel.showMessage("Spur ${trackNumber(slot)}: ${item.title}") }
     }
+    fun setLayer(slot: Int, item: ItemDto) {
+        if (engine.runsAsMain(item)) {
+            viewModel.showMessage("${item.title} läuft schon auf Spur 1")
+            return
+        }
+        engine.setLayer(slot, item)
+        val waits = if (engine.wantsToPlay) "" else " (startet, sobald etwas läuft)"
+        viewModel.showMessage("Spur ${trackNumber(slot)}: ${item.title}$waits")
+    }
+    // Heruntergeladene Cover zuerst, damit sie auch ohne Server da sind.
+    val playerCover = remember(offline, state.serverUrl, state.imageVersion) {
+        { item: ItemDto -> offline.localCover(item.id)?.toString() ?: cards.coverUrl(item) }
+    }
+    val pickLayer = remember { { slot: Int -> dialog = LibraryDialog.PickLayer(slot) } }
     fun toggleFavorite(item: ItemDto) {
         viewModel.toggleFavorite(item)
         engine.updateQueueItem(item.copy(isFavorite = !item.isFavorite))
     }
     fun onItemAction(item: ItemDto, action: ItemAction) {
         when (action) {
-            ItemAction.Layer -> engine.setAmbient(item)
+            ItemAction.Layer2 -> setLayer(0, item)
+            ItemAction.Layer3 -> setLayer(1, item)
             ItemAction.Favorite -> toggleFavorite(item)
             ItemAction.AddToPlaylist -> {
                 viewModel.loadPlaylists()
@@ -177,12 +200,15 @@ fun LibraryScreen(
     if (showPlayer) {
         PlayerScreen(
             engine,
-            state.serverUrl,
+            playerCover,
             onClose = { showPlayer = false },
             onCreator = { dialog = LibraryDialog.Creator(it) },
             onFavorite = ::toggleFavorite,
+            onPickLayer = pickLayer,
+            tracksOpen = tracksOpen,
+            onTracksOpen = { tracksOpen = it },
         )
-        LibraryDialogs(dialog, state, viewModel, client, shared, onClose = { dialog = null; sharedUrl.value = null })
+        LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onBackToTracks = { tracksOpen = true }, onClose = { dialog = null; sharedUrl.value = null })
         return
     }
 
@@ -196,7 +222,10 @@ fun LibraryScreen(
         }
     }
 
+    var barHeight by remember { mutableStateOf(0.dp) }
+    val density = LocalDensity.current
     Scaffold(
+        modifier = Modifier.scrim(tracksOpen),
         topBar = {
             if (tab == Tab.Library && !showDownloads) {
                 TopAppBar(
@@ -243,13 +272,18 @@ fun LibraryScreen(
         bottomBar = {
             NowPlayingBar(
                 engine = engine,
-                coverUrl = { id -> offline.localCover(id)?.toString() ?: "${AsmrClient.coverUrl(state.serverUrl, id)}?v=${state.imageVersion}" },
+                coverUrl = playerCover,
                 tab = tab,
                 onTab = {
                     tab = it
                     showDownloads = false
                 },
                 onOpenPlayer = { showPlayer = true },
+                onPickLayer = pickLayer,
+                tracksOpen = tracksOpen,
+                onTracksOpen = { tracksOpen = it },
+                height = barHeight,
+                modifier = Modifier.onSizeChanged { barHeight = with(density) { it.height.toDp() } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -264,7 +298,7 @@ fun LibraryScreen(
                 showDownloads -> DownloadsScreen(
                     offline = offline,
                     onPlay = ::play,
-                    onAmbient = engine::setAmbient,
+                    onLayer = ::setLayer,
                     onClose = { showDownloads = false },
                     bottomBar = {},
                 )
@@ -359,7 +393,7 @@ fun LibraryScreen(
         )
     }
 
-    LibraryDialogs(dialog, state, viewModel, client, shared, onClose = {
+    LibraryDialogs(dialog, state, viewModel, client, shared, engine, playerCover, onBackToTracks = { tracksOpen = true }, onClose = {
         dialog = null
         sharedUrl.value = null
     })
@@ -410,6 +444,9 @@ private fun LibraryDialogs(
     viewModel: LibraryViewModel,
     client: AsmrClient,
     shared: String?,
+    engine: PlaybackEngine,
+    coverUrl: (ItemDto) -> String?,
+    onBackToTracks: () -> Unit,
     onClose: () -> Unit,
 ) {
     when (dialog) {
@@ -495,6 +532,24 @@ private fun LibraryDialogs(
                 onClose()
             },
             onDismiss = onClose,
+        )
+        is LibraryDialog.PickLayer -> LayerPickerSheet(
+            slot = dialog.slot,
+            load = viewModel::layerSounds,
+            trackOf = { item ->
+                engine.layers.value.indexOfFirst { it?.item?.id == item.id }.takeIf { it >= 0 }?.let(::trackNumber)
+                    ?: 1.takeIf { engine.runsAsMain(item) }
+            },
+            coverUrl = coverUrl,
+            onPick = {
+                engine.setLayer(dialog.slot, it)
+                onClose()
+                onBackToTracks()
+            },
+            onDismiss = {
+                onClose()
+                onBackToTracks()
+            },
         )
         is LibraryDialog.RenamePlaylist -> TextInputDialog("Playlist umbenennen", "Name", dialog.playlist.name, "Speichern", onConfirm = {
             viewModel.updatePlaylist(dialog.playlist.id, name = it)

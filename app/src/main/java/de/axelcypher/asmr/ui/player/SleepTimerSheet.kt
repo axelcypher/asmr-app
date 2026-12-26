@@ -26,10 +26,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.axelcypher.asmr.playback.PlaybackEngine
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import de.axelcypher.asmr.playback.TrackStatus
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val PRESETS = listOf(15, 30, 45, 60, 90)
 
@@ -37,6 +38,7 @@ private val PRESETS = listOf(15, 30, 45, 60, 90)
 @Composable
 fun SleepTimerSheet(engine: PlaybackEngine, onDismiss: () -> Unit) {
     val timer by engine.sleepTimer.collectAsStateWithLifecycle()
+    val player by engine.player.collectAsStateWithLifecycle()
     val settings = engine.settings
     val fadeMinutes by settings.fadeMinutes.collectAsStateWithLifecycle(initialValue = 3)
     val scope = rememberCoroutineScope()
@@ -70,10 +72,12 @@ fun SleepTimerSheet(engine: PlaybackEngine, onDismiss: () -> Unit) {
                         onDismiss()
                     }) { Text("$minutes min") }
                 }
-                OutlinedButton(onClick = {
-                    engine.sleepAtEndOfTrack()
-                    onDismiss()
-                }) { Text("Ende des Titels") }
+                if (player.status != TrackStatus.Ended) {
+                    OutlinedButton(onClick = {
+                        engine.sleepAtEndOfTrack()
+                        onDismiss()
+                    }) { Text("Ende des Titels") }
+                }
             }
 
             Text("Ausblenden über $fadeMinutes min", style = MaterialTheme.typography.bodyMedium)
