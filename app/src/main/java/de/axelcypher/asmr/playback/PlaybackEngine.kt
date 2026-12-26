@@ -415,6 +415,8 @@ class PlaybackEngine(
             }
             mainPlayer.pause()
             layerPlayers.forEach { it.pause() }
+            // Beim nächsten Play beginnt ein beendeter Titel von vorne, nicht nur die Zusatzspuren.
+            if (mainPlayer.playbackState == Player.STATE_ENDED) mainPlayer.seekToDefaultPosition()
             _sleepTimer.value = null
             restoreVolumes()
         }

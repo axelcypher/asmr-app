@@ -135,6 +135,17 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun `nach dem sleep-timer startet play auch eine beendete hauptspur wieder`() {
+        startThree()
+        engine.seekTo((SECONDS - 1) * 1_000L)
+        until("Hauptspur zu Ende") { status() == listOf(Ended, Playing, Playing) }
+        engine.startSleepTimer(1.seconds)
+        until("still") { engine.sleepTimer.value == null && status() == listOf(Paused, Paused, Paused) }
+        engine.togglePlay()
+        until("alle laufen") { status() == listOf(Playing, Playing, Playing) }
+    }
+
+    @Test
     fun `loop eines ambiente-sounds gilt nicht fuer den naechsten titel`() {
         assertNull(engine.playAmbient(item(5)))
         until("Ambiente läuft") { status()[0] == Playing }
