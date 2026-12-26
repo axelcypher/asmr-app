@@ -45,7 +45,7 @@ enum class ItemAction {
 /** Was die Kacheln zum Anzeigen brauchen, unabhängig vom Bildschirm. */
 data class CardContext(
     val serverUrl: String,
-    val imageVersion: Int,
+    val imageVersion: Long,
     val isAdmin: Boolean,
     val downloads: Map<Long, OfflineState>,
     /** Gesetzt in einer eigenen Playlist: dann gibt es "Aus Playlist entfernen". */

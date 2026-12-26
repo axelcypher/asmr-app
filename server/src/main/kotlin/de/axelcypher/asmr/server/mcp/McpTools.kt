@@ -265,6 +265,27 @@ class McpTools(private val services: Services) {
             listOf(mediaContent("image", base64(response.bodyAsBytes()), type))
         },
         Tool(
+            "set_item_cover",
+            "Eigenes Cover eines Tracks setzen oder ersetzen; das Bild liegt danach neben der Datei auf dem NAS. Quelle ist genau eines: imageUrl, imageBase64, image oder atSeconds.",
+            DESTRUCTIVE,
+            listOf(integer("itemId", "ID des Tracks", required = true)) + imageParams() +
+                number("atSeconds", "Nur Video-Tracks: das Einzelbild an dieser Sekunde nehmen"),
+            meta = IMAGE_META,
+        ) { a, caller ->
+            val path = "/items/${a.requireLong("itemId")}"
+            if (listOf("imageUrl", "imageBase64", "image", "atSeconds").count { a.raw(it) != null } != 1) {
+                throw ToolException("genau eines angeben: imageUrl, imageBase64, image oder atSeconds")
+            }
+            val image = a.double("atSeconds")?.let { get(caller, "$path/frame", "at" to it).bodyAsBytes() } ?: a.image(caller)
+            json(send(caller, HttpMethod.Put, "$path/cover", image))
+        },
+        Tool(
+            "remove_item_cover",
+            "Eigenes Cover eines Tracks löschen. Danach gilt das Bild des Ordners, bei Videos ein Vorschaubild, sonst das Profilbild des Creators.",
+            DESTRUCTIVE,
+            listOf(integer("itemId", "ID des Tracks", required = true)),
+        ) { a, caller -> json(send(caller, HttpMethod.Delete, "/items/${a.requireLong("itemId")}/cover")) },
+        Tool(
             "upload_clip",
             "Eigenen Clip (Audio oder Video) in die Bibliothek legen, als Base64 (bis etwa 30 MB) oder als Datei aus dem Chat (bis 100 MB). Größere Dateien über create_upload_link.",
             WRITE,
@@ -471,7 +492,7 @@ class McpTools(private val services: Services) {
             done(toggle(caller, a.requireBoolean("member"), "/categories/${a.requireLong("categoryId")}/folders", "path" to a.requireString("path")))
         },
         Tool(
-            "set_category_image", "Eigenes Bild einer Kategorie setzen (JPEG oder PNG).", WRITE,
+            "set_category_image", "Eigenes Bild einer Kategorie setzen (JPEG, PNG oder WebP).", WRITE,
             listOf(integer("categoryId", "ID der Kategorie", required = true)) + imageParams(), meta = IMAGE_META,
         ) { a, caller -> done(send(caller, HttpMethod.Put, "/categories/${a.requireLong("categoryId")}/image", a.image(caller))) },
         Tool(
@@ -555,7 +576,7 @@ class McpTools(private val services: Services) {
             listOf(text("name", "Name des Creators", required = true), flag("marked", "true oder false", required = true)),
         ) { a, caller -> json(toggle(caller, a.requireBoolean("marked"), "/creators/${segment(a.requireString("name"))}/marked")) },
         Tool(
-            "set_creator_avatar", "Profilbild eines Creators setzen (JPEG oder PNG).", WRITE,
+            "set_creator_avatar", "Profilbild eines Creators setzen (JPEG, PNG oder WebP).", WRITE,
             listOf(text("name", "Name des Creators", required = true)) + imageParams(), meta = IMAGE_META,
         ) { a, caller -> json(send(caller, HttpMethod.Put, "/creators/${segment(a.requireString("name"))}/avatar", a.image(caller))) },
         Tool(
@@ -728,13 +749,15 @@ class McpTools(private val services: Services) {
     // --- Dateien aus Argumenten -----------------------------------------------------------------
 
     private fun imageParams() = listOf(
-        text("imageBase64", "Bild als Base64"),
-        chatFile("image", "Bild aus dem Chat statt imageBase64"),
+        text("imageUrl", "Öffentliche https-Adresse der Bilddatei selbst (nicht der Webseite); Weiterleitungen folgt der Server nicht"),
+        text("imageBase64", "Bild als Base64 statt imageUrl"),
+        chatFile("image", "Bild aus dem Chat statt imageUrl"),
     )
 
     private suspend fun Arguments.image(caller: Caller): ByteArray {
         requireAdmin(caller)
-        return fileBytes(this, "imageBase64", "image", MAX_IMAGE_BYTES) ?: throw ToolException("imageBase64 oder image angeben")
+        string("imageUrl")?.let { return services.chatFiles.fetch(it, MAX_IMAGE_BYTES) }
+        return fileBytes(this, "imageBase64", "image", MAX_IMAGE_BYTES) ?: throw ToolException("imageUrl, imageBase64 oder image angeben")
     }
 
     private suspend fun fileBytes(arguments: Arguments, base64Name: String, fileName: String, maxBytes: Long): ByteArray? {

@@ -2,6 +2,7 @@ package de.axelcypher.asmr.server
 
 import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.ImportStatus
+import de.axelcypher.asmr.api.HomeDto
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.LinkDto
 import de.axelcypher.asmr.server.db.AmbientFolderStore
@@ -25,6 +26,7 @@ import de.axelcypher.asmr.server.library.MediaExtractor
 import de.axelcypher.asmr.server.library.MediaProbe
 import de.axelcypher.asmr.server.library.Sidecars
 import de.axelcypher.asmr.server.mcp.ToolException
+import de.axelcypher.asmr.server.mcp.ChatFiles
 import de.axelcypher.asmr.server.mcp.HttpChatFiles
 import de.axelcypher.asmr.server.mcp.isPublic
 import io.ktor.client.HttpClient
@@ -84,7 +86,9 @@ private object FakeExtractor : MediaExtractor {
         if (startSeconds > 1000) null else "ton $startSeconds $durationSeconds".toByteArray()
 
     override suspend fun frame(file: Path, atSeconds: Double) =
-        if (file.toString().endsWith(".mp4")) "bild $atSeconds".toByteArray() else null
+        if (file.toString().endsWith(".mp4")) PNG else null
+
+    override suspend fun webpToPng(file: Path): ByteArray? = null
 }
 
 /** MCP-Endpunkt, Uploads, Links und Ausschnitte für Agenten. */
@@ -143,6 +147,7 @@ class AgentApiTest {
         extractor: MediaExtractor = FakeExtractor,
         maxUploadBytes: Long = 1024 * 1024,
         publicUrl: String? = "https://asmr.example",
+        chatFiles: ChatFiles = ChatFiles { _, _ -> error("kein Netz") },
         block: suspend (Api) -> Unit,
     ) {
         val lock = Mutex()
@@ -159,7 +164,7 @@ class AgentApiTest {
             worker = ImportWorker(imports, items, Downloader { _, _ -> error("kein Download") }, root.resolve("tmp"), media, lock),
             sso = null, scanner = scanner, avatarFetcher = { _, _ -> }, mediaDir = media,
             coverDir = root.resolve("covers"), avatarDir = root.resolve("avatars"),
-            extractor = extractor, publicUrl = publicUrl, maxUploadBytes = maxUploadBytes,
+            extractor = extractor, chatFiles = chatFiles, publicUrl = publicUrl, maxUploadBytes = maxUploadBytes,
             agent = AgentAccess(KEY, agent, users), selfClient = { self },
         )
         testApplication {
@@ -376,6 +381,58 @@ class AgentApiTest {
         assertEquals(HttpStatusCode.PartialContent, part.status)
         assertContentEquals("x".toByteArray(), part.bodyAsBytes())
         assertEquals(HttpStatusCode.NotFound, api.http.get("/api/links/geraten").status)
+    }
+
+    @Test
+    fun `cover eines tracks setzen und entfernen`() = api(
+        chatFiles = { address, _ -> if (address == "https://bilder.example/a.png") PNG else throw ToolException("Datei nicht abrufbar") },
+    ) { api ->
+        suspend fun coverStatus(id: Long) = api.http.get("/api/items/$id/cover") { bearerAuth(KEY) }.status
+        suspend fun imageVersion() = ApiJson.decodeFromString<HomeDto>(api.http.get("/api/home") { bearerAuth(KEY) }.bodyAsText()).imageVersion
+        val id = api.scanned("Gibi/regen.mp3")
+        assertFalse(api.item(id).hasCover)
+        val before = imageVersion()
+
+        assertTrue("\"hasCover\":true" in api.call("set_item_cover", """{"itemId":$id,"imageUrl":"https://bilder.example/a.png"}"""))
+        assertTrue(imageVersion() > before)
+        assertEquals(HttpStatusCode.OK, coverStatus(id))
+        assertEquals(listOf("regen.jpg", "regen.mp3"), media.resolve("Gibi").listDirectoryEntries().map { it.fileName.toString() }.sorted())
+
+        // Ein Bild anderen Formats wird ersetzt, das Bild des Ordners bleibt.
+        file("Gibi/regen.png")
+        file("Gibi/cover.jpg")
+        api.call("set_item_cover", """{"itemId":$id,"imageBase64":"${Base64.getEncoder().encodeToString(PNG)}"}""")
+        assertFalse(media.resolve("Gibi/regen.png").exists())
+        api.scanner.scan()
+        assertEquals("Gibi/regen.jpg", items.record(id)!!.coverPath)
+        api.call("remove_item_cover", """{"itemId":$id}""")
+        assertEquals("Gibi/cover.jpg", items.record(id)!!.coverPath)
+        assertFalse(media.resolve("Gibi/regen.jpg").exists())
+
+        // Unlesbares lässt das vorhandene Bild in Ruhe.
+        api.call("set_item_cover", """{"itemId":$id,"imageUrl":"https://bilder.example/a.png"}""")
+        val stored = media.resolve("Gibi/regen.jpg").readBytes()
+        assertTrue("Kein lesbares Bild" in api.fails("set_item_cover", """{"itemId":$id,"imageBase64":"eHh4"}"""))
+        assertTrue("genau eines" in api.fails("set_item_cover", """{"itemId":$id}"""))
+        assertTrue("genau eines" in api.fails("set_item_cover", """{"itemId":$id,"imageBase64":"eHh4","atSeconds":1}"""))
+        assertTrue("Kein Bild" in api.fails("set_item_cover", """{"itemId":$id,"atSeconds":1}"""))
+        assertContentEquals(stored, media.resolve("Gibi/regen.jpg").readBytes())
+
+        val video = api.scanned("film.mp4")
+        api.call("set_item_cover", """{"itemId":$video,"atSeconds":1}""")
+        assertEquals("film.jpg", items.record(video)!!.coverPath)
+
+        // Das Bild würde für mehrere Tracks gelten.
+        val twin = api.scanned("Gibi/regen.wav")
+        assertTrue("zweite Datei" in api.fails("set_item_cover", """{"itemId":$twin,"imageUrl":"https://bilder.example/a.png"}"""))
+        val cover = api.scanned("B/cover.mp3")
+        assertTrue("ganzen Ordner" in api.fails("set_item_cover", """{"itemId":$cover,"imageUrl":"https://bilder.example/a.png"}"""))
+
+        val guest = users.createSession(users.create("gast", "zehn-zeichen-lang", isAdmin = false).id)
+        listOf("""{"itemId":$video,"atSeconds":1}""", """{"itemId":$video,"imageUrl":"https://bilder.example/a.png"}""").forEach {
+            assertEquals("Nur für Admins", api.fails("set_item_cover", it, guest))
+        }
+        assertEquals("Nur für Admins", api.fails("remove_item_cover", """{"itemId":$video}""", guest))
     }
 
     @Test
@@ -635,6 +692,12 @@ class AgentApiTest {
             assertTrue("Kein Ton" in api.fails("listen_item", """{"itemId":$id,"startSeconds":60}"""))
             api.call("view_item_frames", """{"itemId":$id,"atSeconds":[2]}""")
             assertTrue("Kein Bild" in api.fails("view_item_frames", """{"itemId":$id,"atSeconds":[60]}"""))
+            val webp = root.resolve("bild.webp")
+            if (ffmpeg("-f", "lavfi", "-i", "testsrc=size=1600x900", "-frames:v", "1", webp.toString())) {
+                api.call("set_item_cover", """{"itemId":$id,"imageBase64":"${Base64.getEncoder().encodeToString(webp.readBytes())}"}""")
+                val cover = javax.imageio.ImageIO.read(media.resolve(items.record(id)!!.coverPath!!).toFile())
+                assertEquals(1280 to 720, cover.width to cover.height)
+            }
             val fake = Base64.getEncoder().encodeToString("kein Ton".toByteArray())
             assertTrue("Keine lesbare" in api.fails("upload_clip", """{"fileName":"x.mp3","dataBase64":"$fake"}"""))
         }

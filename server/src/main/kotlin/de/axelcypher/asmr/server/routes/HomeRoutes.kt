@@ -56,6 +56,7 @@ fun Route.homeRoutes(services: Services) {
                     .withAmbient(ambientFolders),
                 categories = categories,
                 ambientCategories = ambientCategories,
+                imageVersion = services.scanner.imageVersion,
             ),
         )
     }

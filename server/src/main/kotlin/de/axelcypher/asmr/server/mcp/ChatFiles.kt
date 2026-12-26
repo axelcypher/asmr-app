@@ -16,7 +16,7 @@ import java.time.Duration
 import kotlin.time.Duration.Companion.minutes
 
 fun interface ChatFiles {
-    /** Lädt eine Datei, die ein Chat-Client als Adresse übergibt. */
+    /** Lädt eine Datei von einer Adresse, die ein Agent angibt. */
     suspend fun fetch(address: String, maxBytes: Long): ByteArray
 }
 
@@ -37,18 +37,18 @@ class HttpChatFiles : ChatFiles {
     private suspend fun download(address: String, maxBytes: Long): ByteArray = runInterruptible(Dispatchers.IO) {
         val uri = runCatching { URI(address) }.getOrNull()
         if (uri?.scheme?.lowercase() != "https" || uri.host == null || uri.port !in listOf(-1, 443)) {
-            throw ToolException("download_url muss eine https-Adresse ohne besonderen Port sein")
+            throw ToolException("Die Adresse muss https ohne besonderen Port sein")
         }
         try {
             if (InetAddress.getAllByName(uri.host.removeSurrounding("[", "]")).any { !isPublic(it) }) {
-                throw ToolException("download_url zeigt nicht ins öffentliche Internet")
+                throw ToolException("Die Adresse zeigt nicht ins öffentliche Internet")
             }
             val request = HttpRequest.newBuilder(uri).build()
             val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
             response.body().use { body ->
                 if (response.statusCode() != 200) throw ToolException("Datei nicht abrufbar (HTTP ${response.statusCode()})")
                 body.readNBytes((maxBytes + 1).toInt()).also {
-                    if (it.size > maxBytes) throw ToolException("Datei zu groß, bitte create_upload_link nutzen")
+                    if (it.size > maxBytes) throw ToolException("Datei zu groß, höchstens ${maxBytes / (1024 * 1024)} MB")
                 }
             }
         } catch (e: IOException) {

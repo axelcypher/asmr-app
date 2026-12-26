@@ -260,6 +260,8 @@ data class HomeDto(
     val categories: List<CategoryDto>,
     /** Ambiente-Kategorien, als Kacheln in der Ambiente-Reihe. */
     val ambientCategories: List<CategoryDto> = emptyList(),
+    /** Steigt, sobald sich ein Cover oder Profilbild ändert; gehört an deren URL. 0 bei älteren Servern. */
+    val imageVersion: Long = 0,
 )
 
 /** Icons, aus denen der Admin für Kategorien wählt (Pfade liegen in der App). */

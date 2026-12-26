@@ -30,12 +30,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readBytes
+import kotlin.io.path.writeBytes
 
 fun Route.libraryRoutes(services: Services) {
     route("/folders") {
@@ -209,10 +210,20 @@ private suspend fun folderCover(services: Services, path: String): String? =
 private fun avatarFileName(name: String) = "${sha256Hex(name.lowercase()).take(24)}.jpg"
 
 /** Prüft und verkleinert das Bild, speichert es als JPEG im Bilderordner und liefert den gespeicherten Pfad. */
-internal suspend fun saveImage(services: Services, fileName: String, bytes: ByteArray): String = withContext(Dispatchers.IO) {
-    val image = runCatching { ImageIO.read(ByteArrayInputStream(bytes)) }.getOrNull()
-        ?: throw ApiException(HttpStatusCode.BadRequest, "Kein lesbares Bild")
-    val scale = minOf(1.0, AVATAR_SIZE.toDouble() / maxOf(image.width, image.height))
+internal suspend fun saveImage(services: Services, fileName: String, bytes: ByteArray): String {
+    val jpeg = toJpeg(services, bytes, AVATAR_SIZE)
+    withContext(Dispatchers.IO) { services.avatarDir.createDirectories().resolve(fileName).writeBytes(jpeg) }
+    services.scanner.imagesChanged()
+    return Services.AVATAR_PREFIX + fileName
+}
+
+/** Liest JPEG, PNG, GIF, BMP oder WebP und liefert ein JPEG mit höchstens [maxSize] Pixeln Kantenlänge. */
+internal suspend fun toJpeg(services: Services, bytes: ByteArray, maxSize: Int): ByteArray = withContext(Dispatchers.IO) {
+    // Java kennt kein WebP, viele Webseiten liefern aber nur das.
+    val isWebp = bytes.size > 12 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(bytes, 8, 4, Charsets.ISO_8859_1) == "WEBP"
+    val readable = if (isWebp) webpToPng(services, bytes) else bytes
+    val image = readable?.let(::readImage) ?: throw ApiException(HttpStatusCode.BadRequest, "Kein lesbares Bild (JPEG, PNG oder WebP)")
+    val scale = minOf(1.0, maxSize.toDouble() / maxOf(image.width, image.height))
     val width = (image.width * scale).toInt().coerceAtLeast(1)
     val height = (image.height * scale).toInt().coerceAtLeast(1)
     // JPEG kennt keine Transparenz: auf RGB zeichnen.
@@ -222,11 +233,33 @@ internal suspend fun saveImage(services: Services, fileName: String, bytes: Byte
         drawImage(image, 0, 0, width, height, java.awt.Color.BLACK, null)
         dispose()
     }
-    val target: Path = services.avatarDir.createDirectories().resolve(fileName)
-    ImageIO.write(rgb, "jpg", target.toFile())
-    Services.AVATAR_PREFIX + fileName
+    ByteArrayOutputStream().also { ImageIO.write(rgb, "jpg", it) }.toByteArray()
 }
 
+private suspend fun webpToPng(services: Services, bytes: ByteArray): ByteArray? {
+    val temp = Files.createTempFile("asmr-image", ".webp")
+    try {
+        temp.writeBytes(bytes)
+        return services.extractor.webpToPng(temp)
+    } finally {
+        Files.deleteIfExists(temp)
+    }
+}
+
+/** null, wenn es kein Bild ist; prüft die Maße vor dem Entpacken, weil kleine Dateien riesige Bilder enthalten können. */
+private fun readImage(bytes: ByteArray): BufferedImage? = ImageIO.createImageInputStream(ByteArrayInputStream(bytes)).use { stream ->
+    val reader = ImageIO.getImageReaders(stream).asSequence().firstOrNull() ?: return null
+    try {
+        reader.input = stream
+        val pixels = runCatching { reader.getWidth(0).toLong() * reader.getHeight(0) }.getOrNull() ?: return null
+        if (pixels > MAX_IMAGE_PIXELS) throw ApiException(HttpStatusCode.BadRequest, "Bild zu groß (höchstens 50 Megapixel)")
+        runCatching { reader.read(0) }.getOrNull()
+    } finally {
+        reader.dispose()
+    }
+}
+
+private const val MAX_IMAGE_PIXELS = 50_000_000L
 private const val AVATAR_SIZE = 512
 
 internal fun cleanFolder(path: String) =
