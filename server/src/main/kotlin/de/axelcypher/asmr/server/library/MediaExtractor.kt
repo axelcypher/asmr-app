@@ -28,6 +28,9 @@ interface MediaExtractor {
      */
     suspend fun pauses(file: Path, minSeconds: Double, thresholdDb: Double): List<SkipDto>?
 
+    /** Ton von [file] unverändert in einen MP4-Behälter nach [target]: dessen Index macht Spulen im Browser genau. */
+    suspend fun remuxAudio(file: Path, target: Path): Boolean = false
+
     /** Einzelbild als JPEG; null, wenn die Datei an der Stelle kein Bild hat. */
     suspend fun frame(file: Path, atSeconds: Double): ByteArray?
 
@@ -38,11 +41,15 @@ interface MediaExtractor {
 class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtractor {
 
     /** Umkodieren kostet CPU: höchstens zwei Aufrufe gleichzeitig, damit das Streaming flüssig bleibt. */
-    private val slots = Semaphore(2)
+    private val slots = Slots(2, "Gerade laufen zu viele Ausschnitte, bitte gleich noch einmal versuchen")
 
     /** Eigener Platz: die Suche liest ganze Dateien und soll niemanden aufhalten, der nur kurz hineinhört. */
-    private val pauseSlot = Semaphore(1)
-    private val waiting = AtomicInteger()
+    private val pauseSlot = Slots(1, "Es läuft schon eine Suche nach Pausen, bitte in ein paar Minuten noch einmal versuchen")
+
+    private class Slots(count: Int, val busyMessage: String) {
+        val semaphore = Semaphore(count)
+        val waiting = AtomicInteger()
+    }
 
     override suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double, skips: List<SkipDto>) = run(
         "-ss", plain(startSeconds), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), *without(skips, startSeconds),
@@ -62,6 +69,11 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
         ) ?: return null
         return parsePauses(output.decodeToString())
     }
+
+    override suspend fun remuxAudio(file: Path, target: Path) = execute(
+        "-format_whitelist", MEDIA_FORMATS, "-y", "-i", file.toString(), "-map", "0:a:0", "-c", "copy", "-map_metadata", "-1",
+        "-movflags", "+faststart", "-f", "mp4", target.toString(),
+    ) != null
 
     override suspend fun frame(file: Path, atSeconds: Double) = run(
         "-ss", plain(atSeconds), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
@@ -90,31 +102,31 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
 
     private suspend fun execute(
         vararg arguments: String,
-        slots: Semaphore = this.slots,
+        slots: Slots = this.slots,
         timeoutSeconds: Long = TIMEOUT_SECONDS,
         timeoutMessage: String = "Der Ausschnitt hat zu lange gedauert, bitte kürzer wählen",
     ): ByteArray? {
         // Abgebrochene Anfragen bemerkt der Server nicht: ohne Grenze stünden sie weiter vor allen anderen.
         var acquired = false
         try {
-            if (waiting.incrementAndGet() <= MAX_WAITING) {
+            if (slots.waiting.incrementAndGet() <= MAX_WAITING) {
                 // Läuft die Zeit genau beim Erhalt ab, zählt der Platz trotzdem, sonst ginge er verloren.
                 withTimeoutOrNull(MAX_WAIT_MS) {
-                    slots.acquire()
+                    slots.semaphore.acquire()
                     acquired = true
                 }
             }
         } finally {
-            waiting.decrementAndGet()
+            slots.waiting.decrementAndGet()
         }
-        if (!acquired) throw BusyException("Gerade laufen zu viele Ausschnitte, bitte gleich noch einmal versuchen")
+        if (!acquired) throw BusyException(slots.busyMessage)
         try {
             val command = listOf(executable, "-v", "error", "-nostdin", *arguments)
             val result = runInterruptible(Dispatchers.IO) { runMedia(command, timeoutSeconds) }
             if (result.timedOut) throw BusyException(timeoutMessage)
             return result.output
         } finally {
-            slots.release()
+            slots.semaphore.release()
         }
     }
 

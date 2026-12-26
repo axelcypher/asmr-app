@@ -75,8 +75,8 @@ class PlaybackEngine(
 
     private val sourceFactory = DefaultMediaSourceFactory(dataSourceFactory).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
 
-    /** Nur für beschnittene Tracks: genaues Spulen kann mehr Daten kosten. */
-    private val trimmedFactory =
+    /** Für einen beschnittenen Track; seine Teile teilen sich den Index der Datei. */
+    private fun trimmedFactory() =
         DefaultMediaSourceFactory(dataSourceFactory, ExactSeekExtractors()).setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
 
     val mainPlayer: ExoPlayer = buildPlayer(context, handleAudioFocus = true, TARGET_BUFFER_BYTES)
@@ -518,7 +518,7 @@ class PlaybackEngine(
     )
 
     private fun ItemDto.toMediaSource(serverUrl: String) =
-        toMediaItem(serverUrl).let { if (skips.isEmpty()) sourceFactory.createMediaSource(it) else trimmedFactory.trimmed(it, this) }
+        toMediaItem(serverUrl).let { if (skips.isEmpty()) sourceFactory.createMediaSource(it) else trimmedFactory().trimmed(it, this) }
 
     private fun ItemDto.toMediaItem(serverUrl: String) = MediaItem.Builder()
         .setMediaId(id.toString())

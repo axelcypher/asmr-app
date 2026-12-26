@@ -476,6 +476,28 @@ class AgentApiTest {
         assertEquals(HttpStatusCode.NotFound, api.http.get("/api/links/geraten").status)
     }
 
+    private fun ffmpeg(vararg arguments: String) =
+        ProcessBuilder("ffmpeg", "-v", "error", "-y", *arguments).redirectErrorStream(true).start().waitFor() == 0
+
+    @Test
+    fun `browser bekommt mp3 mit variabler bitrate spulbar`() {
+        assumeTrue(runCatching { ffmpeg("-version") }.getOrDefault(false))
+        api(extractor = FfmpegExtractor()) { api ->
+            val tone = arrayOf("-f", "lavfi", "-i", "sine=duration=5")
+            assertTrue(ffmpeg(*tone, "-q:a", "2", media.resolve("variabel.mp3").toString()))
+            assertTrue(ffmpeg(*tone, "-b:a", "96k", media.resolve("fest.mp3").toString()))
+            api.scanner.scan()
+            val (variable, fixed) = listOf("variabel.mp3", "fest.mp3").map { items.idByAudioPath(it)!! }
+            suspend fun audio(id: Long, token: String = KEY) = api.http.get("/api/items/$id/audio?seekable=true") { bearerAuth(token) }
+            repeat(2) { assertEquals("ftyp", String(audio(variable).bodyAsBytes(), 4, 4)) }
+            assertContentEquals(media.resolve("fest.mp3").readBytes(), audio(fixed).bodyAsBytes())
+            val original = api.http.get("/api/items/$variable/audio") { bearerAuth(KEY) }.bodyAsBytes()
+            assertContentEquals(media.resolve("variabel.mp3").readBytes(), original)
+            val guest = users.createSession(users.create("gast", "zehn-zeichen-lang", isAdmin = false).id)
+            assertEquals(HttpStatusCode.Forbidden, audio(variable, guest).status)
+        }
+    }
+
     /** Ein 40x80 großes Bild (rot oben links, sonst blau), so abgelegt, wie es eine Kamera mit dieser EXIF-Drehung speichert. */
     private fun turnedPhoto(orientation: Int): ByteArray {
         val (width, height) = if (orientation > 4) 80 to 40 else 40 to 80
@@ -806,8 +828,6 @@ class AgentApiTest {
     /** Mit echtem ffmpeg; läuft nur, wo es installiert ist. */
     @Test
     fun `echte medien`() {
-        fun ffmpeg(vararg arguments: String) =
-            ProcessBuilder("ffmpeg", "-v", "error", "-y", *arguments).redirectErrorStream(true).start().waitFor() == 0
         assumeTrue(runCatching { ffmpeg("-version") }.getOrDefault(false))
         val tone = arrayOf("-f", "lavfi", "-i", "sine=duration=5")
         val inputs = listOf("ton.mp3", "ton.m4a", "ton.ogg", "ton.flac", "ton.wav", "ton.mka").map { root.resolve(it) }

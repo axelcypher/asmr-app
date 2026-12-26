@@ -10,6 +10,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.decoder.DecoderInputBuffer
@@ -32,6 +33,7 @@ import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -65,6 +67,9 @@ class PlaybackEngineTest {
     /** Fehler für die nächsten Zugriffe, danach antwortet der "Server" wieder. */
     private val failures = ConcurrentLinkedQueue<IOException>()
 
+    /** Wie viel alle Player zusammen geladen haben. */
+    private val bytesRead = AtomicLong()
+
     /** Welche Sekunden der Datei jeder Player zur Ausgabe gebracht hat, die Hauptspur zuerst. */
     private val heard = CopyOnWriteArrayList<MutableSet<Int>>()
 
@@ -79,13 +84,17 @@ class PlaybackEngineTest {
         engine = PlaybackEngine(
             ApplicationProvider.getApplicationContext<Context>(), session, settings,
             dataSourceFactory = {
-                ByteArrayDataSource { uri ->
+                val source = ByteArrayDataSource { uri ->
                     failures.poll()?.let { throw it }
                     when {
                         uri.path!!.contains("/$BROKEN/") -> ByteArray(64)
                         uri.path!!.contains("/$VARIABLE/") -> VARIABLE_SOUND
                         else -> SOUND
                     }
+                }
+                object : DataSource by source {
+                    override fun read(buffer: ByteArray, offset: Int, length: Int) =
+                        source.read(buffer, offset, length).also { if (it > 0) bytesRead.addAndGet(it.toLong()) }
                 }
             },
             // Ohne Tonausgabe: die Position folgt dann genau der Testuhr.
@@ -393,23 +402,13 @@ class PlaybackEngineTest {
         assertEquals(18_000.0, engine.durationMs!!.toDouble(), 100.0)
         until("zu Ende") { status()[0] == Ended }
         assertEquals((41..44) + (200..203) + (290..299), heard[0].sorted())
+        // Jeder Teil liest dort weiter, wo die Datei schon bekannt ist, statt wieder von vorne.
+        assertTrue("$bytesRead", bytesRead.get() < VARIABLE_SOUND.size * 1.5)
         // Auch nach dem Spulen mitten in einen Teil.
         heard[0].clear()
         engine.seekTo(6_500)
         until("spielt wieder") { 203 in heard[0] }
         assertEquals(emptyList<Int>(), heard[0].filter { it < 202 })
-    }
-
-    @Test
-    fun `xing-tabelle verschwindet, der rest bleibt`() {
-        val frame = ByteArray(300)
-        ByteBuffer.wrap(frame).put(byteArrayOf(-1, 0xFB.toByte(), 0x50, 0)).also { it.position(36) }
-            .put("Xing".toByteArray()).putInt(15).putInt(1000).putInt(2000).put(ByteArray(100) { 9 }).putInt(77).put("LAME3.100".toByteArray())
-        removeXingTable(frame, 0, frame.size)
-        val rest = ByteBuffer.wrap(frame).also { it.position(40) }
-        assertEquals(listOf(11, 1000, 2000, 77), List(4) { rest.getInt() })
-        assertEquals("LAME3.100", String(frame, 56, 9))
-        assertEquals(0, frame.drop(65).sum())
     }
 
     @Test

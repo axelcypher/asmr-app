@@ -83,7 +83,8 @@ async function run(action, success) {
 const enc = encodeURIComponent;
 const formatDuration = (seconds) => {
   if (seconds == null) return '';
-  const s = Math.floor(seconds);
+  // Summen wie 38.99999 sollen nicht eine Sekunde verlieren.
+  const s = Math.floor(seconds + 0.001);
   const hh = Math.floor(s / 3600);
   const mm = Math.floor((s % 3600) / 60);
   const ss = String(s % 60).padStart(2, '0');
@@ -421,7 +422,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
   const description = h('textarea', { placeholder: 'Was kommt in dem Track vor?' }, item.description || '');
   const levels = { ...item.levels };
   const matrix = levelMatrix(levels);
-  const audio = h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio` });
+  const audio = h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio?seekable=true` });
   const saveAll = async () => {
     if (await run(save, 'Gespeichert') === undefined) return;
     trackState.unsavedSkips = null;
@@ -443,7 +444,14 @@ async function trackEditor(panel, id, onSaved, onClose) {
     if (JSON.stringify(cleaned) !== JSON.stringify(item.levels)) patch.levels = cleaned;
     if (folder.value !== item.folder) patch.folder = folder.value;
     const parts = skips.value();
-    if (JSON.stringify(parts) !== JSON.stringify(item.skips)) patch.skips = parts;
+    if (skips.changed()) {
+      const current = (await api(`/items/${id}`)).skips;
+      const elsewhere = JSON.stringify(current) !== JSON.stringify(item.skips);
+      if (elsewhere && !confirm('Die Schnitte dieses Tracks wurden inzwischen woanders geändert, z.B. von einem Agenten. Mit deinen überschreiben?')) {
+        throw new Error('Nicht gespeichert. Zum Übernehmen der anderen Schnitte den Track neu öffnen.');
+      }
+      patch.skips = parts;
+    }
     if (Object.keys(patch).length) await api(`/items/${id}`, { method: 'PATCH', body: patch });
     for (const { c, box } of categoryBoxes) {
       if (box.checked !== memberIds.has(c.id)) await api(`/categories/${c.id}/items/${id}`, { method: box.checked ? 'PUT' : 'DELETE' });
@@ -513,6 +521,7 @@ const formatTime = (seconds) => {
 const parseTime = (text) => {
   const parts = text.trim().replace(',', '.').split(':');
   if (parts.length > 3 || parts.some((p) => !/^\d+(\.\d*)?$/.test(p))) return NaN;
+  if (parts.slice(1).some((p) => Number(p) >= 60)) return NaN;
   return parts.reduce((sum, p) => sum * 60 + Number(p), 0);
 };
 
@@ -611,6 +620,9 @@ function skipEditor(item, audio, save) {
    * auf den nächsten Knopf bemerkt, und ein Neuaufbau würde genau diesen Klick verschlucken.
    */
   const rows = new Map();
+  // Der Teil, dessen Übergang gerade zu hören ist.
+  let checking = null;
+  audio.addEventListener('pause', () => { checking = null; draw(); });
   function rowFor(skip) {
     if (rows.has(skip)) return rows.get(skip);
     const set = (key, seconds) => { skip[key] = Math.min(seconds, length() || Infinity); skip.found = false; draw(); };
@@ -618,7 +630,10 @@ function skipEditor(item, audio, save) {
       type: 'text', class: 'time', 'aria-label': label, placeholder: 'Ende …',
       onchange: (e) => {
         const seconds = parseTime(e.target.value);
-        if (!Number.isNaN(seconds)) return set(key, seconds);
+        if (!Number.isNaN(seconds)) {
+          if (length() && seconds > length() + 0.1) toast(`Der Track ist nur ${formatTime(length())} lang`, true);
+          return set(key, seconds);
+        }
         toast('Zeit bitte als 1:23,5 eingeben', true);
         draw();
       },
@@ -626,25 +641,34 @@ function skipEditor(item, audio, save) {
     const here = (key, title) => h('button', { class: 'plain', title, 'aria-label': title, onclick: () => set(key, now()) }, 'hier');
     const start = field('startSeconds', 'Anfang');
     const end = field('endSeconds', 'Ende');
+    const checkIcon = h('span', { class: 'check-icon' });
+    const checkLabel = h('span', { class: 'check-label' });
     const node = h('div', { class: 'skip-row' },
       start, here('startSeconds', 'Anfang auf die aktuelle Stelle setzen'),
-      h('span', { class: 'muted' }, 'bis'),
+      h('span', { class: 'muted until' }, 'bis'),
       end, here('endSeconds', 'Ende auf die aktuelle Stelle setzen'),
       h('button', {
-        class: 'plain check', title: 'Drei Sekunden davor abspielen und den Übergang anhören',
+        class: 'plain check', title: 'Drei Sekunden davor abspielen und den Übergang anhören', 'aria-label': 'Prüfen',
         onclick: () => {
+          if (checking === skip && !audio.paused) return audio.pause();
           if (!(skip.endSeconds > skip.startSeconds)) return toast('Erst Anfang und Ende setzen', true);
           preview.checked = true;
           jump(skip.startSeconds > 0 ? Math.max(0, skip.startSeconds - 3) : 0);
+          checking = skip;
           audio.play();
+          draw();
         },
-      }, 'Prüfen'),
+      }, checkIcon, checkLabel),
       h('button', { class: 'plain', title: 'Diesen Teil wieder abspielen', 'aria-label': 'Entfernen', onclick: () => { skips = skips.filter((s) => s !== skip); draw(); } }, '✕'));
     const row = {
       node,
       update: () => {
         start.value = formatTime(skip.startSeconds);
         end.value = skip.endSeconds == null ? '' : formatTime(skip.endSeconds);
+        const active = checking === skip;
+        checkIcon.textContent = active ? '■' : '▶';
+        checkLabel.textContent = active ? 'Stopp' : 'Prüfen';
+        node.classList.toggle('active', active);
         node.classList.toggle('wrong', skip.endSeconds != null && !(skip.endSeconds > skip.startSeconds));
       },
     };
@@ -694,7 +718,7 @@ function skipEditor(item, audio, save) {
       if (!(seconds >= 0.5 && seconds <= 3600)) return toast('Mindestlänge bitte zwischen 0,5 und 3600 Sekunden', true);
       if (!(db >= -90 && db <= -10)) return toast('„leiser als“ bitte zwischen −90 und −10 dB', true);
       search.disabled = true;
-      search.textContent = 'Sucht …';
+      search.textContent = 'Sucht … (kann dauern)';
       const query = new URLSearchParams({ minSeconds: seconds, thresholdDb: db });
       const found = await run(() => api(`/items/${item.id}/pauses?${query}`));
       search.disabled = false;
@@ -705,7 +729,7 @@ function skipEditor(item, audio, save) {
       // Eine halbe Sekunde Stille je Seite bleibt stehen, sonst klingt der Übergang abgehackt.
       const fresh = found
         .map((p) => ({ startSeconds: p.startSeconds < 0.5 ? 0 : p.startSeconds + 0.5, endSeconds: p.endSeconds > length() - 0.5 ? p.endSeconds : p.endSeconds - 0.5, found: true }))
-        .filter((p) => p.endSeconds > p.startSeconds && !kept.some((s) => p.startSeconds < s.endSeconds && s.startSeconds < p.endSeconds));
+        .filter((p) => p.endSeconds > p.startSeconds && !kept.some((s) => p.startSeconds >= s.startSeconds && p.endSeconds <= s.endSeconds));
       if (kept.length + fresh.length > MAX_SKIPS) {
         return toast(`${fresh.length} Pausen gefunden, je Track gehen höchstens ${MAX_SKIPS}. Bitte eine größere Mindestlänge wählen.`, true);
       }

@@ -309,7 +309,7 @@ private suspend fun ApplicationCall.respondClip(services: Services, itemId: Long
         clip.startSeconds ?: 0.0,
         clip.durationSeconds ?: DEFAULT_CLIP_SECONDS,
         if (clip.applySkips) item.skips else emptyList(),
-    ) ?: throw ApiException(HttpStatusCode.UnprocessableEntity, "Kein Ton an dieser Stelle (hinter dem Ende oder ohne Tonspur)")
+    ) ?: throw ApiException(HttpStatusCode.UnprocessableEntity, "Kein Ton an dieser Stelle (hinter dem Ende, ohne Tonspur oder ab hier alles übersprungen)")
     respondBytes(bytes, ContentType.Audio.MPEG)
 }
 

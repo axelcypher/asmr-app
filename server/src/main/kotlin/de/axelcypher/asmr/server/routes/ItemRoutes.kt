@@ -119,7 +119,13 @@ fun Route.itemRoutes(services: Services) {
             // Range-Requests übernimmt das PartialContent-Plugin, damit Media3 spulen kann.
             get("/audio") {
                 val files = services.items.files(call.longParameter("id"), call.viewer(services)) ?: notFound()
-                call.respondFile(services.storedFile(files.audioPath))
+                val file = services.storedFile(files.audioPath)
+                // ?seekable=true: für den Editor, der auf genaues Spulen im Browser angewiesen ist.
+                if (call.request.queryParameters["seekable"] == "true") {
+                    call.requireAdmin()
+                    return@get call.respondFile(services.seekableAudio.of(file.toPath()).toFile())
+                }
+                call.respondFile(file)
             }
 
             get("/cover") {
