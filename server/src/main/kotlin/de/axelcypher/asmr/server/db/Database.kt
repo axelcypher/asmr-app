@@ -205,6 +205,14 @@ class Database private constructor(private val connection: Connection) {
                 verified INTEGER NOT NULL DEFAULT 0
             )
             """,
+            """
+            ALTER TABLE users ADD COLUMN is_curator INTEGER NOT NULL DEFAULT 0;
+            CREATE TABLE playlist_access (
+                playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+                groups TEXT NOT NULL DEFAULT '[]',
+                user_ids TEXT NOT NULL DEFAULT '[]'
+            )
+            """,
         )
     }
 }

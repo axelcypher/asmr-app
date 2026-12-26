@@ -43,6 +43,10 @@ data class UserDto(
     val hasPassword: Boolean,
     /** SSO-Gruppen vom letzten Login. */
     val groups: List<String> = emptyList(),
+    /** Geteilte Playlists eines Kurators erscheinen bei allen, gekennzeichnet als kuratiert. */
+    val isCurator: Boolean = false,
+    /** Playlists, die nur der Besitzer sieht; nur in Antworten der Benutzerverwaltung gefüllt. */
+    val privatePlaylists: Int = 0,
 )
 
 @Serializable
@@ -268,11 +272,22 @@ data class PlaylistDto(
     val itemCount: Int,
     /** Cover des ersten Tracks, falls vorhanden. */
     val coverItemId: Long?,
+    /** Geteilte Playlist eines Kurators. */
+    val isCurated: Boolean = false,
+    /** Nur für bestimmte Gruppen und Benutzer sichtbar; erfahren nur Besitzer und Admins. */
+    val restricted: Boolean = false,
+    /** Wer eine eingeschränkte Playlist sieht; nur für Admins. */
+    val access: PlaylistAccessDto? = null,
 )
+
+/** Eine eingeschränkte Playlist sehen nur diese Gruppen und Benutzer, dazu ihr Besitzer und Admins. */
+@Serializable
+data class PlaylistAccessDto(val groups: List<String> = emptyList(), val userIds: List<Long> = emptyList())
 
 @Serializable
 data class PlaylistDetailDto(val playlist: PlaylistDto, val items: List<ItemDto>)
 
+/** Beim Anlegen ohne [shared] sind Playlists von Kuratoren geteilt, alle anderen privat. */
 @Serializable
 data class PlaylistRequest(val name: String? = null, val shared: Boolean? = null)
 
@@ -308,7 +323,13 @@ val CATEGORY_COLORS = listOf(
 
 /** Admin ändert ein Konto; nur gesetzte Felder werden geändert. */
 @Serializable
-data class UpdateUserRequest(val isAdmin: Boolean? = null, val password: String? = null)
+data class UpdateUserRequest(
+    val isAdmin: Boolean? = null,
+    val password: String? = null,
+    val isCurator: Boolean? = null,
+    /** Nur zusammen mit [isCurator]: true teilt alle Playlists des Kontos, false macht alle privat, null lässt sie. */
+    val sharePlaylists: Boolean? = null,
+)
 
 @Serializable
 data class TriggerGroupDto(val name: String, val triggers: List<String>)

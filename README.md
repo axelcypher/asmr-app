@@ -40,6 +40,11 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   angezeigt werden nur Trigger über 0. Erkannte Trigger starten bei 5.
 - **Zugriff:** Admins schränken Ordner (samt Unterordnern) auf SSO-Gruppen und/oder einzelne
   Benutzer ein. Gesperrte Inhalte sind für andere unsichtbar, Admins sehen alles.
+- **Kuratierte Playlists:** Admins machen Konten zu Kuratoren (Weboberfläche → Benutzer). Neue Playlists
+  eines Kurators sind für alle sichtbar und tragen in der App das Kennzeichen "Kuratiert"; bisher private bleiben
+  privat, wenn der Admin sie beim Ernennen nicht ausdrücklich freigibt. Auf der Seite "Kuratiert" schränken Admins
+  diese und andere geteilte Playlists wie Ordner auf SSO-Gruppen und/oder Benutzer ein. Die Regel gilt für die Playlist, nicht
+  für ihre Tracks; Tracks aus gesperrten Ordnern fehlen darin für alle, die den Ordner nicht sehen.
 - **Creator:** Links zu YouTube, Patreon, Fansly & Co. und ein Profilbild (Upload oder vom YouTube-Kanal).
 
 ### Quellen für den Import

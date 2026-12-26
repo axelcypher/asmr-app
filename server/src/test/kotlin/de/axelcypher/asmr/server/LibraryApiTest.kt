@@ -5,12 +5,18 @@ import de.axelcypher.asmr.api.CreateFolderRequest
 import de.axelcypher.asmr.api.CreatorDto
 import de.axelcypher.asmr.api.FolderAccessDto
 import de.axelcypher.asmr.api.FolderListing
+import de.axelcypher.asmr.api.HomeDto
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
 import de.axelcypher.asmr.api.LoginRequest
 import de.axelcypher.asmr.api.LoginResponse
+import de.axelcypher.asmr.api.PlaylistAccessDto
+import de.axelcypher.asmr.api.PlaylistDto
+import de.axelcypher.asmr.api.PlaylistRequest
 import de.axelcypher.asmr.api.UpdateCreatorRequest
 import de.axelcypher.asmr.api.UpdateItemRequest
+import de.axelcypher.asmr.api.UpdateUserRequest
+import de.axelcypher.asmr.api.UserDto
 import de.axelcypher.asmr.server.db.AmbientFolderStore
 import de.axelcypher.asmr.server.db.CategoryStore
 import de.axelcypher.asmr.server.db.CreatorStore
@@ -21,6 +27,8 @@ import de.axelcypher.asmr.server.db.FolderAccessStore
 import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.UserStore
+import de.axelcypher.asmr.server.db.queryOne
+import de.axelcypher.asmr.server.db.update
 import de.axelcypher.asmr.server.imports.Downloader
 import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.library.LibraryScanner
@@ -391,6 +399,127 @@ class LibraryApiTest {
         assertEquals(HttpStatusCode.OK, client.get("/api/categories/${rain.id}/image") { bearerAuth(alice) }.status)
         client.delete("/api/categories/${rain.id}/image") { bearerAuth(admin) }
         assertEquals(HttpStatusCode.NotFound, client.get("/api/categories/${rain.id}/image") { bearerAuth(alice) }.status)
+    }
+
+    @Test
+    fun `datenbank ohne kuratoren wird uebernommen`() = runBlocking {
+        val url = "jdbc:sqlite:${root.resolve("alt.db")}"
+        Database.open(url).also { old ->
+            val kim = UserStore(old).create("kim", "geheimes-passwort", isAdmin = false)
+            PlaylistStore(old).create(kim.id, "Alt", shared = false)
+            old.tx {
+                update("DROP TABLE playlist_access")
+                update("ALTER TABLE users DROP COLUMN is_curator")
+                update("PRAGMA user_version = ${queryOne("PRAGMA user_version") { it.getInt(1) }!! - 1}")
+            }
+        }.close()
+        val upgraded = Database.open(url)
+        val kim = UserStore(upgraded).byUsername("kim")!!
+        assertFalse(kim.isCurator)
+        assertEquals(listOf("Alt" to false), PlaylistStore(upgraded).visibleTo(kim).map { it.name to it.shared })
+        upgraded.close()
+    }
+
+    @Test
+    fun `kuratierte playlists`() = api { client ->
+        file("Gibi/tapping.mp3")
+        file("Spicy/late.mp3")
+        users.create("admin", "geheimes-passwort", isAdmin = true)
+        val kim = users.create("kim", "geheimes-passwort", isAdmin = false)
+        val alice = users.create("alice", "geheimes-passwort", isAdmin = false)
+        val bob = users.create("bob", "geheimes-passwort", isAdmin = false)
+        users.updateFromSso(bob.id, null, null, null, groups = listOf("night-owls"))
+        scanner.scan()
+        val tapping = items.idByAudioPath("Gibi/tapping.mp3")!!
+        val late = items.idByAudioPath("Spicy/late.mp3")!!
+        folderAccess.set(FolderAccessDto("Spicy", userIds = listOf(kim.id)))
+        val (admin, kimToken, aliceToken, bobToken) = listOf("admin", "kim", "alice", "bob").map { client.login(it) }
+
+        suspend fun create(name: String) = client.post("/api/playlists") {
+            bearerAuth(kimToken)
+            contentType(ContentType.Application.Json)
+            setBody(PlaylistRequest(name = name))
+        }.body<PlaylistDto>()
+        suspend fun add(playlist: PlaylistDto, item: Long) =
+            client.put("/api/playlists/${playlist.id}/items/$item") { bearerAuth(kimToken) }
+        suspend fun seenBy(token: String) = client.get("/api/home") { bearerAuth(token) }.body<HomeDto>().playlists
+        suspend fun patchKim(request: UpdateUserRequest, token: String = admin) = client.patch("/api/users/${kim.id}") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        suspend fun restrict(playlist: PlaylistDto, access: PlaylistAccessDto, token: String = admin) =
+            client.put("/api/playlists/${playlist.id}/access") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(access)
+            }.status
+
+        // Vor dem Ernennen angelegt: privat, und das bleibt es auch.
+        val diary = create("Tagebuch")
+        add(diary, tapping)
+        assertFalse(diary.shared)
+        val listed = client.get("/api/users") { bearerAuth(admin) }.body<List<UserDto>>()
+        assertEquals(1, listed.single { it.id == kim.id }.privatePlaylists)
+        assertEquals(HttpStatusCode.Forbidden, patchKim(UpdateUserRequest(isCurator = true), kimToken).status)
+        assertEquals(HttpStatusCode.BadRequest, patchKim(UpdateUserRequest(sharePlaylists = true)).status)
+        assertTrue(patchKim(UpdateUserRequest(isCurator = true)).body<UserDto>().let { it.isCurator && it.privatePlaylists == 1 })
+        assertTrue(seenBy(aliceToken).isEmpty())
+        assertTrue(seenBy(admin).isEmpty())
+        assertEquals(HttpStatusCode.NotFound, restrict(diary, PlaylistAccessDto()))
+
+        // Neue Playlists sind sofort für alle da, gesperrte Tracks darin nicht.
+        val sleep = create("Einschlafen")
+        add(sleep, tapping)
+        add(sleep, late)
+        val night = create("Nacht")
+        add(night, late)
+        val forAlice = seenBy(aliceToken).single()
+        assertEquals("Einschlafen" to 1, forAlice.name to forAlice.itemCount)
+        assertTrue(forAlice.isCurated)
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/playlists/${night.id}") { bearerAuth(aliceToken) }.status, "verrät auch den Namen nicht")
+        assertEquals(setOf("Einschlafen", "Nacht"), seenBy(admin).map { it.name }.toSet())
+
+        // Einschränken dürfen nur Admins; danach zählen Gruppe, Freigabe, Besitzer und Admin.
+        assertEquals(HttpStatusCode.Forbidden, restrict(sleep, PlaylistAccessDto(), kimToken))
+        assertEquals(HttpStatusCode.BadRequest, restrict(sleep, PlaylistAccessDto(userIds = listOf(999))))
+        assertEquals(HttpStatusCode.NoContent, restrict(sleep, PlaylistAccessDto(listOf("Night-Owls"))))
+        assertTrue(seenBy(aliceToken).isEmpty())
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/playlists/${sleep.id}") { bearerAuth(aliceToken) }.status)
+        val forBob = seenBy(bobToken).single()
+        assertFalse(forBob.restricted)
+        assertNull(forBob.access)
+        val forKim = seenBy(kimToken).single { it.id == sleep.id }
+        assertTrue(forKim.restricted)
+        assertNull(forKim.access)
+        assertEquals(listOf("Night-Owls"), seenBy(admin).single { it.id == sleep.id }.access?.groups)
+        restrict(sleep, PlaylistAccessDto(userIds = listOf(alice.id)))
+        assertEquals(1, seenBy(aliceToken).size)
+        assertTrue(seenBy(bobToken).isEmpty())
+
+        // Ohne Kurator-Rolle bleibt die Einschränkung bestehen und änderbar.
+        patchKim(UpdateUserRequest(isCurator = false))
+        assertTrue(seenBy(bobToken).none { it.id == sleep.id })
+        assertFalse(seenBy(aliceToken).single { it.id == sleep.id }.isCurated)
+        assertTrue(seenBy(aliceToken).none { it.id == night.id })
+        assertEquals(HttpStatusCode.NoContent, restrict(night, PlaylistAccessDto()))
+        client.delete("/api/playlists/${sleep.id}/access") { bearerAuth(admin) }
+        assertTrue(seenBy(bobToken).any { it.id == sleep.id })
+        assertFalse(create("Wieder privat").shared)
+
+        // Beim Entfernen lassen sich alle wieder privat machen.
+        patchKim(UpdateUserRequest(isCurator = false, sharePlaylists = false))
+        assertTrue(seenBy(bobToken).isEmpty())
+
+        // Auf Wunsch gibt das Ernennen auch die privaten frei.
+        patchKim(UpdateUserRequest(isCurator = true, sharePlaylists = true))
+        assertEquals(setOf("Einschlafen", "Tagebuch"), seenBy(bobToken).map { it.name }.toSet())
+
+        // Eine neu vergebene Benutzer-ID erbt keine Freigabe.
+        restrict(sleep, PlaylistAccessDto(userIds = listOf(bob.id)))
+        client.delete("/api/users/${bob.id}") { bearerAuth(admin) }
+        assertEquals(bob.id, users.create("carol", "geheimes-passwort", isAdmin = false).id)
+        assertTrue(seenBy(client.login("carol")).none { it.id == sleep.id })
     }
 
     @Test

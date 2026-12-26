@@ -245,11 +245,12 @@ fun PlaylistCard(playlist: PlaylistDto, context: CardContext, modifier: Modifier
                 .matchParentSize()
                 .background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.65f))),
         )
+        if (playlist.isCurated) CuratedBadge(Modifier.align(Alignment.TopStart))
         Badge("${playlist.itemCount}", Modifier.align(Alignment.TopEnd))
         Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                if (playlist.isMine) (if (playlist.shared) "Geteilt" else "Privat") else "von ${playlist.ownerName}",
+                playlist.status(sharedLabel = "Geteilt"),
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.8f),
                 maxLines = 1,
@@ -259,6 +260,15 @@ fun PlaylistCard(playlist: PlaylistDto, context: CardContext, modifier: Modifier
     }
 }
 
+
+/** Wem die Playlist gehört und wer sie sieht. */
+fun PlaylistDto.status(sharedLabel: String): String = when {
+    isMine && !shared -> "Privat"
+    else -> listOfNotNull(
+        if (!isMine) "von $ownerName" else if (isCurated) "von dir" else sharedLabel,
+        "eingeschränkt".takeIf { restricted },
+    ).joinToString(" · ")
+}
 
 fun parseColor(hex: String): Color =
     runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color(0xFF2F4A48))

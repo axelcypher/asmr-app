@@ -12,6 +12,7 @@ import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemSort
+import de.axelcypher.asmr.api.PlaylistAccessDto
 import de.axelcypher.asmr.api.PlaylistDto
 import de.axelcypher.asmr.api.TagDto
 import de.axelcypher.asmr.api.UpdateItemRequest
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
 data class LibraryUiState(
     val serverUrl: String = "",
     val isAdmin: Boolean = false,
+    val isCurator: Boolean = false,
     /** Aktueller Ordner, "" ist die oberste Ebene. */
     val path: String = "",
     val folders: List<FolderDto> = emptyList(),
@@ -79,6 +81,8 @@ data class LibraryUiState(
     val triggerCatalog: List<Pair<String, List<String>>> = de.axelcypher.asmr.api.TRIGGER_CATALOG,
 ) {
     val runningImports get() = imports.count { it.status == ImportStatus.QUEUED || it.status == ImportStatus.RUNNING }
+    /** Ein Kurator soll vor dem Anlegen wissen, dass die Playlist öffentlich ist. */
+    val newPlaylistHint get() = if (isCurator) "Du bist Kurator: Neue Playlists sind sofort für alle sichtbar." else null
     val breadcrumbs: List<String> get() = if (path.isEmpty()) emptyList() else path.split('/')
 }
 
@@ -130,7 +134,7 @@ class LibraryViewModel(
                 _state.update { it.copy(folders = listing.folders, items = listing.items, isLoading = false, offline = false) }
                 // Rolle bei jedem Laden auffrischen: ein einzelner Fehlschlag (Server-Neustart, Funkloch)
                 // darf die Admin-Funktionen nicht bis zum App-Neustart abschalten.
-                runCatching { client.me() }.getOrNull()?.let { me -> _state.update { it.copy(isAdmin = me.isAdmin) } }
+                runCatching { client.me() }.getOrNull()?.let { me -> _state.update { it.copy(isAdmin = me.isAdmin, isCurator = me.isCurator) } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -183,6 +187,12 @@ class LibraryViewModel(
             if (restricted) client.setAccess(FolderAccessDto(path, groups, userIds)) else client.removeAccess(path)
             _state.update { it.copy(access = client.accessOverview()) }
             reload()
+        }
+
+    fun savePlaylistAccess(id: Long, access: PlaylistAccessDto?) =
+        action(if (access != null) "Zugriff eingeschränkt" else "Für alle sichtbar") {
+            client.setPlaylistAccess(id, access)
+            refreshAll()
         }
 
     fun imagesChanged() = _state.update { it.copy(imageVersion = it.imageVersion + 1) }
@@ -352,9 +362,10 @@ class LibraryViewModel(
 
     fun loadPlaylists() = action(null) { _state.update { it.copy(playlists = client.playlists()) } }
 
-    fun addToPlaylist(item: ItemDto, playlistId: Long?, newName: String?) = action("Zur Playlist hinzugefügt") {
-        val id = playlistId ?: client.createPlaylist(newName!!.trim()).id
-        client.setPlaylistItem(id, item.id, true)
+    fun addToPlaylist(item: ItemDto, playlistId: Long?, newName: String?) = action(null) {
+        val created = if (playlistId == null) client.createPlaylist(newName!!.trim()) else null
+        client.setPlaylistItem(playlistId ?: created!!.id, item.id, true)
+        messageChannel.send(created?.createdMessage() ?: "Zur Playlist hinzugefügt")
         refreshAll()
     }
 
@@ -363,10 +374,13 @@ class LibraryViewModel(
         refreshAll()
     }
 
-    fun createPlaylist(name: String) = action("Playlist angelegt") {
-        client.createPlaylist(name.trim())
+    fun createPlaylist(name: String) = action(null) {
+        messageChannel.send(client.createPlaylist(name.trim()).createdMessage())
         refreshAll()
     }
+
+    /** Playlists eines Kurators sind sofort öffentlich: das soll er gleich sehen. */
+    private fun PlaylistDto.createdMessage() = if (shared) "Playlist angelegt, für alle sichtbar" else "Playlist angelegt"
 
     fun updatePlaylist(id: Long, name: String? = null, shared: Boolean? = null) = action("Gespeichert") {
         client.updatePlaylist(id, name, shared)

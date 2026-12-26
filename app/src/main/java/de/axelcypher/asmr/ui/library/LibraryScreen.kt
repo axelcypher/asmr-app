@@ -62,6 +62,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import de.axelcypher.asmr.api.CategoryDto
 import de.axelcypher.asmr.api.FolderDto
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.PlaylistAccessDto
 import de.axelcypher.asmr.api.PlaylistDto
 import de.axelcypher.asmr.api.UpdateItemRequest
 import de.axelcypher.asmr.data.api.AsmrClient
@@ -100,6 +101,7 @@ private sealed interface LibraryDialog {
     /** Sound für eine Zusatzspur aussuchen (Platz 0 ist Spur 2). */
     data class PickLayer(val slot: Int) : LibraryDialog
     data class DeletePlaylist(val playlist: PlaylistDto) : LibraryDialog
+    data class PlaylistAccess(val playlist: PlaylistDto) : LibraryDialog
 }
 
 private enum class FolderAction { Access, Creator, Download, Categories }
@@ -316,6 +318,10 @@ fun LibraryScreen(
                         onRenamePlaylist = { dialog = LibraryDialog.RenamePlaylist(it) },
                         onToggleShare = { viewModel.updatePlaylist(it.id, shared = !it.shared) },
                         onDeletePlaylist = { dialog = LibraryDialog.DeletePlaylist(it) },
+                        onPlaylistAccess = {
+                            viewModel.loadAccess()
+                            dialog = LibraryDialog.PlaylistAccess(it)
+                        },
                     ),
                 )
 
@@ -467,7 +473,7 @@ private fun LibraryDialogs(
         LibraryDialog.NewPlaylist -> TextInputDialog("Neue Playlist", "Name", "", "Anlegen", onConfirm = {
             viewModel.createPlaylist(it)
             onClose()
-        }, onDismiss = onClose)
+        }, onDismiss = onClose, hint = state.newPlaylistHint)
         is LibraryDialog.Edit -> ItemEditor(dialog.item, state.triggerCatalog, onSave = { request ->
             viewModel.saveItem(dialog.item.id, request)
             onClose()
@@ -480,7 +486,7 @@ private fun LibraryDialogs(
             viewModel.deleteItem(dialog.item)
             onClose()
         }, onDismiss = onClose)
-        is LibraryDialog.Access -> AccessDialog(dialog.folder.path, state.access, onSave = { restricted, groups, users ->
+        is LibraryDialog.Access -> FolderAccessDialog(dialog.folder.path, state.access, onSave = { restricted, groups, users ->
             viewModel.saveAccess(dialog.folder.path, restricted, groups, users)
             onClose()
         }, onDismiss = onClose)
@@ -497,6 +503,7 @@ private fun LibraryDialogs(
             },
         )
         is LibraryDialog.AddToPlaylist -> AddToPlaylistDialog(
+            newPlaylistHint = state.newPlaylistHint,
             playlists = state.playlists,
             onPick = {
                 viewModel.addToPlaylist(dialog.item, it, null)
@@ -551,6 +558,17 @@ private fun LibraryDialogs(
                 onClose()
                 onBackToTracks()
             },
+        )
+        is LibraryDialog.PlaylistAccess -> AccessDialog(
+            name = dialog.playlist.name,
+            overview = state.access,
+            rule = dialog.playlist.access,
+            hint = "Besitzer und Admins sehen die Playlist immer.",
+            onSave = { restricted, groups, users ->
+                viewModel.savePlaylistAccess(dialog.playlist.id, if (restricted) PlaylistAccessDto(groups, users) else null)
+                onClose()
+            },
+            onDismiss = onClose,
         )
         is LibraryDialog.RenamePlaylist -> TextInputDialog("Playlist umbenennen", "Name", dialog.playlist.name, "Speichern", onConfirm = {
             viewModel.updatePlaylist(dialog.playlist.id, name = it)
