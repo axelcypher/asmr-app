@@ -145,6 +145,7 @@ function icon(key) {
 // Anmeldung (Passwort oder SSO mit PKCE)
 
 function logout() {
+  trackState.unsavedSkips = null;
   if (state.token) fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${state.token}` } });
   state.token = null;
   state.me = null;
@@ -226,7 +227,7 @@ function renderShell() {
   const nav = h('nav', { class: 'sidebar' },
     h('div', { class: 'brand' }, 'ASMR Admin'),
     PAGES.map(([id, label]) => h('a', { href: `#/${id}`, class: id === current ? 'active' : '' }, label)),
-    h('div', { class: 'who' }, state.me.displayName || state.me.username, ' · ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); logout(); } }, 'Abmelden')),
+    h('div', { class: 'who' }, state.me.displayName || state.me.username, ' · ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); if (mayLeaveEditor()) logout(); } }, 'Abmelden')),
   );
   clear(root, h('div', { class: 'layout' }, nav, main));
   const page = PAGES.find(([id]) => id === current) || PAGES[0];
@@ -446,7 +447,8 @@ async function trackEditor(panel, id, onSaved, onClose) {
     const parts = skips.value();
     if (skips.changed()) {
       const current = (await api(`/items/${id}`)).skips;
-      const elsewhere = JSON.stringify(current) !== JSON.stringify(item.skips);
+      // Gleich den eigenen: ein früherer Versuch kam durch, nur der Rest des Speicherns nicht.
+      const elsewhere = ![item.skips, parts].some((known) => JSON.stringify(known) === JSON.stringify(current));
       if (elsewhere && !confirm('Die Schnitte dieses Tracks wurden inzwischen woanders geändert, z.B. von einem Agenten. Mit deinen überschreiben?')) {
         throw new Error('Nicht gespeichert. Zum Übernehmen der anderen Schnitte den Track neu öffnen.');
       }
@@ -606,9 +608,17 @@ function skipEditor(item, audio, save) {
     Object.assign(intro, { endSeconds: now(), found: false });
     draw();
   };
+  const cutHere = () => {
+    const open = skips.find((s) => s.endSeconds == null);
+    if (!open) return add(now(), null);
+    Object.assign(open, { startSeconds: now() });
+    draw();
+    toast('Beginn verschoben, das Ende dieses Teils fehlt noch');
+  };
   const cutEnd = () => {
     if (now() > length() - 0.5) return toast('Erst an die Stelle springen, an der das Outro beginnt', true);
     const outro = skips.find((s) => s.endSeconds > length() - 0.5);
+    if (now() < 0.5) return toast('So bliebe vom Track nichts übrig', true);
     if (!outro) return add(now(), length());
     Object.assign(outro, { startSeconds: now(), found: false });
     draw();
@@ -724,6 +734,7 @@ function skipEditor(item, audio, save) {
       search.disabled = false;
       search.textContent = 'Pausen suchen';
       if (!found) return;
+      if (!search.isConnected) return toast('Der Track wurde inzwischen neu geladen, die gefundenen Pausen sind verworfen', true);
       // Eine neue Suche ersetzt die Vorschläge der vorigen; Eigenes und Gespeichertes bleibt.
       const kept = skips.filter((s) => !s.found);
       // Eine halbe Sekunde Stille je Seite bleibt stehen, sonst klingt der Übergang abgehackt.
@@ -733,10 +744,11 @@ function skipEditor(item, audio, save) {
       if (kept.length + fresh.length > MAX_SKIPS) {
         return toast(`${fresh.length} Pausen gefunden, je Track gehen höchstens ${MAX_SKIPS}. Bitte eine größere Mindestlänge wählen.`, true);
       }
+      const dropped = skips.length - kept.length;
       skips = [...kept, ...fresh];
       sort();
       draw();
-      toast(fresh.length ? `${fresh.length} ${fresh.length === 1 ? 'Pause' : 'Pausen'} eingetragen, noch nicht gespeichert` : 'Keine weiteren Pausen gefunden');
+      toast(fresh.length ? `${fresh.length} ${fresh.length === 1 ? 'Pause' : 'Pausen'} eingetragen, noch nicht gespeichert` : dropped ? `Keine Pausen gefunden, ${dropped} frühere Vorschläge entfernt` : 'Keine weiteren Pausen gefunden');
     },
   }, 'Pausen suchen');
   const step = (seconds) => h('button', {
@@ -752,12 +764,12 @@ function skipEditor(item, audio, save) {
       h('div', { class: 'skip-steps' }, step(-30), step(-5), step(-1), position, step(1), step(5), step(30)),
       h('div', { class: 'skip-actions' },
         h('button', { title: 'Vom Anfang bis zur aktuellen Stelle überspringen', onclick: cutStart }, 'Anfang bis hier'),
-        h('button', { title: 'Neuer Teil ab der aktuellen Stelle; das Ende danach setzen', onclick: () => add(now(), null) }, 'Teil ab hier'),
+        h('button', { title: 'Neuer Teil ab der aktuellen Stelle; das Ende danach setzen', onclick: cutHere }, 'Teil ab hier'),
         h('button', { title: 'Ab der aktuellen Stelle bis zum Ende überspringen', onclick: cutEnd }, 'Ab hier bis Ende')),
-      hint,
-      list,
       h('label', { class: 'check small' }, preview, 'Beim Anhören schon überspringen'),
-      h('div', { class: 'row small' }, search, h('label', { class: 'check' }, 'ab', minimum, 's'), h('label', { class: 'check' }, 'leiser als', threshold, 'dB'))),
+      h('div', { class: 'row small' }, search, h('label', { class: 'check' }, 'ab', minimum, 's'), h('label', { class: 'check' }, 'leiser als', threshold, 'dB')),
+      hint,
+      list),
     changed,
     goTo,
     /** Teile fürs Speichern; wirft, solange einer unvollständig ist. */
