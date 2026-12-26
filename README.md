@@ -114,7 +114,7 @@ was die Weboberfläche kann, und rufen dafür dieselbe API mit denselben Rechten
   auch in Teilen. Vorhandene Dateien werden nie überschrieben.
 - **Bilder:** `set_item_cover`, `set_creator_avatar` und `set_category_image` nehmen eine öffentliche
   Bildadresse, Base64 oder eine Datei aus dem Chat, `set_item_cover` auch ein Einzelbild des Videos.
-- **Beschneiden:** `set_item_skips` setzt die Teile, die der Player überspringt, `find_pauses` findet stille Stellen.
+- **Beschneiden:** `set_item_skips` setzt die Teile, die der Player überspringt, `find_pauses` findet stille Stellen, `listen_item` mit `applySkips` spielt das Ergebnis vor.
 - **Klassifizieren:** `set_triggers` für mehrere Tracks auf einmal, Beschreibung des Inhalts (steht auch in
   der Metadaten-Datei), Filter `untagged` für Tracks ohne Trigger und `unrated` für alles, was noch niemand bewertet hat
   (jede Änderung der Trigger in App, Weboberfläche oder per Tool gilt als Bewertung).

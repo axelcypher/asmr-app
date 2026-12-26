@@ -221,7 +221,12 @@ data class UploadProgressDto(val receivedBytes: Long)
 
 /** Link auf den Track; mit [startSeconds] oder [durationSeconds] auf einen MP3-Ausschnitt statt auf die Originaldatei. */
 @Serializable
-data class MediaLinkRequest(val startSeconds: Double? = null, val durationSeconds: Double? = null)
+data class MediaLinkRequest(
+    val startSeconds: Double? = null,
+    val durationSeconds: Double? = null,
+    /** Wie im Player: ohne die übersprungenen Teile. */
+    val applySkips: Boolean = false,
+)
 
 // --- Fehler -------------------------------------------------------------------------------------
 

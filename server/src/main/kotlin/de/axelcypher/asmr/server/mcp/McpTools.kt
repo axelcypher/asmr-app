@@ -118,7 +118,7 @@ class McpTools(private val services: Services) {
         ) { a, caller -> json(get(caller, "/items/${a.requireLong("itemId")}")) },
         Tool(
             "update_item",
-            "Titel, Creator, Beschreibung, Ordner oder die komplette Trigger-Matrix eines Tracks ändern. Nur angegebene Felder ändern sich. Einzelne Trigger setzt set_triggers.",
+            "Titel, Creator, Beschreibung, Ordner oder die komplette Trigger-Matrix eines Tracks ändern. Nur angegebene Felder ändern sich. Einzelne Trigger setzt set_triggers, übersprungene Teile set_item_skips.",
             WRITE,
             listOf(
                 integer("itemId", "ID des Tracks", required = true),
@@ -151,7 +151,7 @@ class McpTools(private val services: Services) {
             "set_item_skips",
             "Track beschneiden, ohne die Datei zu ändern: Der Player überspringt diese Teile (Intro, Outro, lange Pausen). " +
                 "Ersetzt ALLE bisherigen Teile, also vorhandene (get_item, skips) mit angeben; eine leere Liste spielt wieder alles. " +
-                "Zeiten in Sekunden der unveränderten Datei, wie bei listen_item. Überlappende Teile werden zusammengelegt.",
+                "Zeiten in Sekunden der unveränderten Datei, wie bei listen_item. Überlappende Teile werden zusammengelegt, höchstens 100. Das Ergebnis mit listen_item und applySkips anhören.",
             WRITE,
             listOf(
                 integer("itemId", "ID des Tracks", required = true),
@@ -163,7 +163,7 @@ class McpTools(private val services: Services) {
         Tool(
             "find_pauses",
             "Stille Stellen eines Tracks finden, als Vorschlag für set_item_skips; ändert nichts. Liest die ganze Datei, das kann bei langen Tracks Minuten dauern. " +
-                "ASMR ist oft leise: vor dem Überspringen mit listen_item prüfen, ob dort wirklich nichts ist, und an beiden Rändern etwa eine halbe Sekunde stehen lassen.",
+                "ASMR ist oft leise: vor dem Überspringen mit listen_item prüfen, ob dort wirklich nichts ist, und an beiden Rändern etwa eine halbe Sekunde stehen lassen. Mehr als 100 Funde: minSeconds erhöhen.",
             READ,
             listOf(
                 integer("itemId", "ID des Tracks", required = true),
@@ -214,13 +214,14 @@ class McpTools(private val services: Services) {
     private fun media() = listOf(
         Tool(
             "listen_item",
-            "Ausschnitt eines Tracks als Audio (MP3, Stereo) zum direkten Anhören. Für lange Tracks mehrere Stellen anhören. Zeiten gelten in der ganzen Datei, übersprungene Teile (skips) sind mit zu hören. " +
+            "Ausschnitt eines Tracks als Audio (MP3, Stereo) zum direkten Anhören. Für lange Tracks mehrere Stellen anhören. Zeiten gelten in der ganzen Datei; übersprungene Teile (skips) sind mit zu hören, außer mit applySkips. " +
                 "Kommt kein Ton an: create_media_link mit startSeconds und durationSeconds.",
             READ,
             listOf(
                 integer("itemId", "ID des Tracks", required = true),
                 number("startSeconds", "Beginn in Sekunden, Standard 0"),
                 number("durationSeconds", "Länge in Sekunden, Standard 180, höchstens 600"),
+                flag("applySkips", "true lässt übersprungene Teile weg wie der Player; zum Prüfen eines Schnitts kurz davor beginnen"),
             ),
         ) { a, caller ->
             val id = a.requireLong("itemId")
@@ -229,11 +230,12 @@ class McpTools(private val services: Services) {
             if (duration <= 0 || duration > MAX_LISTEN_SECONDS) {
                 throw ToolException("durationSeconds muss zwischen 0 und ${MAX_LISTEN_SECONDS.toInt()} liegen")
             }
+            val applySkips = a.boolean("applySkips") ?: false
             val length = ApiJson.decodeFromString<ItemDto>(get(caller, "/items/$id").bodyAsText()).durationSeconds
-            val audio = get(caller, "/items/$id/clip", "start" to start, "duration" to duration).bodyAsBytes()
+            val audio = get(caller, "/items/$id/clip", "start" to start, "duration" to duration, "applySkips" to applySkips).bodyAsBytes()
             listOf(
                 textContent(
-                    "Track $id, Sekunde $start bis ${minOf(start + duration, length ?: Double.MAX_VALUE)}" +
+                    if (applySkips) "Track $id ab Sekunde $start wie im Player, bis zu $duration Sekunden ohne die übersprungenen Teile" else "Track $id, Sekunde $start bis ${minOf(start + duration, length ?: Double.MAX_VALUE)}" +
                         (length?.let { " von $it" } ?: ""),
                 ),
                 mediaContent("audio", base64(audio), "audio/mpeg"),
@@ -270,9 +272,10 @@ class McpTools(private val services: Services) {
                 integer("itemId", "ID des Tracks", required = true),
                 number("startSeconds", "Beginn des Ausschnitts in Sekunden"),
                 number("durationSeconds", "Länge des Ausschnitts in Sekunden, höchstens 1200"),
+                flag("applySkips", "true lässt übersprungene Teile weg wie der Player (liefert immer einen MP3-Ausschnitt)"),
             ),
         ) { a, caller ->
-            val request = MediaLinkRequest(a.double("startSeconds"), a.double("durationSeconds"))
+            val request = MediaLinkRequest(a.double("startSeconds"), a.double("durationSeconds"), a.boolean("applySkips") ?: false)
             json(send(caller, HttpMethod.Post, "/items/${a.requireLong("itemId")}/link", encode(request)))
         },
         Tool(

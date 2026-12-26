@@ -16,8 +16,11 @@ class BusyException(message: String) : Exception(message)
 
 /** Ausschnitte für Agenten, die einen Track anhören bzw. ansehen, ohne die ganze Datei zu laden. */
 interface MediaExtractor {
-    /** MP3 in Stereo (ASMR lebt vom Raumklang); null, wenn an der Stelle kein Ton ist. */
-    suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double): ByteArray?
+    /**
+     * MP3 in Stereo (ASMR lebt vom Raumklang); null, wenn an der Stelle kein Ton ist. Ohne die Teile in
+     * [skips] (Zeiten der Datei): dafür reicht der Ausschnitt weiter, bis [durationSeconds] zu hören sind.
+     */
+    suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double, skips: List<SkipDto> = emptyList()): ByteArray?
 
     /**
      * Pausen ab [minSeconds] Länge, in denen kein Kanal lauter als [thresholdDb] wird; reicht die letzte bis
@@ -36,11 +39,14 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
 
     /** Umkodieren kostet CPU: höchstens zwei Aufrufe gleichzeitig, damit das Streaming flüssig bleibt. */
     private val slots = Semaphore(2)
+
+    /** Eigener Platz: die Suche liest ganze Dateien und soll niemanden aufhalten, der nur kurz hineinhört. */
+    private val pauseSlot = Semaphore(1)
     private val waiting = AtomicInteger()
 
-    override suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double) = run(
-        "-ss", plain(startSeconds), "-t", plain(durationSeconds), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
-        "-map", "0:a:0", "-ac", "2", "-ar", "44100", "-b:a", "96k", "-map_metadata", "-1",
+    override suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double, skips: List<SkipDto>) = run(
+        "-ss", plain(startSeconds), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), *without(skips, startSeconds),
+        "-t", plain(durationSeconds), "-map", "0:a:0", "-ac", "2", "-ar", "44100", "-b:a", "96k", "-map_metadata", "-1",
         // Ohne Kopfdaten bleibt die Ausgabe leer, wenn an der Stelle kein Ton ist.
         "-id3v2_version", "0", "-write_xing", "0", "-f", "mp3", "pipe:1",
     )
@@ -50,6 +56,7 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
         val output = execute(
             "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), "-map", "0:a:0",
             "-af", "$filter,ametadata=mode=print:file=-", "-f", "null", "-",
+            slots = pauseSlot,
             timeoutMessage = "Die Suche nach Pausen hat zu lange gedauert",
         ) ?: return null
         return parsePauses(output.decodeToString())
@@ -64,6 +71,16 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
         "-max_pixels", MAX_IMAGE_PIXELS.toString(), "-format_whitelist", "webp_pipe", "-i", file.toString(), "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1",
     )
 
+    /** Nach `-ss` zählt ffmpeg die Zeit ab [startSeconds] neu. */
+    private fun without(skips: List<SkipDto>, startSeconds: Double): Array<String> {
+        val ahead = skips.filter { it.endSeconds > startSeconds }
+        if (ahead.isEmpty()) return emptyArray()
+        val skipped = ahead.joinToString("+") {
+            "between(t,${plain((it.startSeconds - startSeconds).coerceAtLeast(0.0))},${plain(it.endSeconds - startSeconds)})"
+        }
+        return arrayOf("-af", "aselect='not($skipped)',asetpts=N/SR/TB")
+    }
+
     /** Double.toString liefert für kleine Werte 1.0E-4, das ffmpeg nicht versteht. */
     private fun plain(seconds: Double) = seconds.toBigDecimal().toPlainString()
 
@@ -72,6 +89,7 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
 
     private suspend fun execute(
         vararg arguments: String,
+        slots: Semaphore = this.slots,
         timeoutMessage: String = "Der Ausschnitt hat zu lange gedauert, bitte kürzer wählen",
     ): ByteArray? {
         // Abgebrochene Anfragen bemerkt der Server nicht: ohne Grenze stünden sie weiter vor allen anderen.

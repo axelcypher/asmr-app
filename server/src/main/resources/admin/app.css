@@ -58,6 +58,7 @@ button:disabled { opacity: .5; cursor: default; }
 label.check { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 
 table { width: 100%; border-collapse: collapse; }
+@media (max-width: 800px) { .table-scroll { overflow-x: auto; } }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { color: var(--muted); font-weight: 500; font-size: 12px; position: sticky; top: 0; background: var(--bg); }
 tr.clickable { cursor: pointer; }
@@ -72,7 +73,7 @@ img.avatar { width: 96px; height: 96px; object-fit: cover; border-radius: 50%; b
 .badge { display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 11px; background: var(--primary-soft); }
 
 .split { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 20px; align-items: start; }
-@media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .split { grid-template-columns: minmax(0, 1fr); } }
 .panel { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
 
 .matrix { display: grid; grid-template-columns: 130px 1fr 28px; gap: 4px 10px; align-items: center; }
@@ -122,23 +123,23 @@ dialog::backdrop { background: #000a; }
 }
 
 /* Beschneiden: Zeitleiste mit übersprungenen Teilen */
-.skips { padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.skips { padding: 14px 0; margin-bottom: 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .skips > * + * { margin-top: 10px; }
 .skips h3 { margin: 0; }
 .skip-bar { position: relative; height: 28px; background: var(--primary-soft); border-radius: 6px; cursor: pointer; overflow: hidden; }
 .skip-block { position: absolute; top: 0; bottom: 0; min-width: 2px; background: repeating-linear-gradient(135deg, var(--bg) 0 5px, var(--surface-2) 5px 10px); }
 .skip-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }
-.skip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0; }
+.skip-steps { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.skip-now { min-width: 76px; text-align: center; font-variant-numeric: tabular-nums; }
+.skip-row { display: flex; align-items: center; gap: 3px; padding: 4px 0; white-space: nowrap; }
+.skip-row .check { margin-left: auto; }
+.skip-row button.plain { padding: 5px 4px; }
 .skip-row + .skip-row { border-top: 1px solid var(--line); }
 .skip-row.wrong input { border-color: var(--danger); }
 .skips input[type=checkbox] { accent-color: var(--primary); }
-.skips input.time { flex: none; width: 82px; padding: 5px 8px; font-variant-numeric: tabular-nums; }
+.skips input.time { flex: 0 1 88px; width: 88px; padding: 5px 6px; font-variant-numeric: tabular-nums; }
 .skips input.number { width: 52px; padding: 5px 8px; }
 button.plain { background: none; border-color: transparent; padding: 5px 7px; color: var(--primary); }
-@media (max-width: 800px) {
-  .skip-row { gap: 3px; }
-  .skip-row button.plain { padding: 5px 4px; }
-}
 
 /* Abos: offene Liste, nur feine Linien */
 .feed-head h1 { margin: 0; }

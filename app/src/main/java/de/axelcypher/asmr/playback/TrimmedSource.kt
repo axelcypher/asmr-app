@@ -3,10 +3,13 @@ package de.axelcypher.asmr.playback
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.WrappingMediaSource
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.playedParts
 import kotlin.math.roundToLong
@@ -30,16 +33,47 @@ internal fun MediaSource.Factory.trimmed(mediaItem: MediaItem, item: ItemDto): M
         val end = part.endSeconds?.let(::toMicros)
         val expected = (end ?: item.durationSeconds?.let(::toMicros))?.let { (it - start) / 1_000 } ?: UNKNOWN_LENGTH_MS
         builder.add(
-            ClippingMediaSource.Builder(createMediaSource(mediaItem))
-                .setStartPositionUs(start)
-                .setEndPositionUs(end ?: C.TIME_END_OF_SOURCE)
-                // Manche Dateien lassen sich nicht spulen: dann bis zum Anfang des Teils durchlesen statt abbrechen.
-                .setAllowUnseekableMedia(true)
-                .build(),
+            FixedStartSource(
+                ClippingMediaSource.Builder(createMediaSource(mediaItem))
+                    .setStartPositionUs(start)
+                    .setEndPositionUs(end ?: C.TIME_END_OF_SOURCE)
+                    // Manche Dateien lassen sich nicht spulen: dann bis zum Anfang des Teils durchlesen statt abbrechen.
+                    .setAllowUnseekableMedia(true)
+                    .build(),
+                start,
+            ),
             expected,
         )
     }
     return builder.build()
+}
+
+/**
+ * Die Länge vom Server ist manchmal zu groß (gerundet, geschätzt, Datei ausgetauscht). Beginnt ein Teil
+ * dann hinter dem echten Ende, verschiebt Media3 seinen Anfang nachträglich dorthin, und das Aneinanderhängen
+ * bricht mit einer Exception ab, die die App beendet. Hier bleibt der Anfang [startUs]; der Teil ist nur leer.
+ */
+@OptIn(UnstableApi::class)
+private class FixedStartSource(source: MediaSource, private val startUs: Long) : WrappingMediaSource(source) {
+    override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
+        val window = newTimeline.getWindow(0, Timeline.Window())
+        refreshSourceInfo(if (window.positionInFirstPeriodUs == startUs) newTimeline else EmptyPart(newTimeline))
+    }
+
+    private inner class EmptyPart(timeline: Timeline) : ForwardingTimeline(timeline) {
+        override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window =
+            super.getWindow(windowIndex, window, defaultPositionProjectionUs).apply {
+                positionInFirstPeriodUs = startUs
+                defaultPositionUs = 0
+                durationUs = 0
+            }
+
+        override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period =
+            super.getPeriod(periodIndex, period, setIds).apply {
+                durationUs = startUs
+                positionInWindowUs = -startUs
+            }
+    }
 }
 
 private fun toMicros(seconds: Double) = (seconds * C.MICROS_PER_SECOND).roundToLong()

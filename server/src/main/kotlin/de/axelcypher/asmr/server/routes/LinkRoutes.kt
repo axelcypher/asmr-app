@@ -149,9 +149,9 @@ class LinkStore(private val uploadDir: Path, private val now: () -> Long = Syste
 
 /** Mit Anmeldung: Ausschnitte, Uploads und das Ausstellen von Links. */
 fun Route.agentMediaRoutes(services: Services) {
-    // MP3-Ausschnitt zum Anhören: ?start=Sekunden&duration=Sekunden
+    // MP3-Ausschnitt zum Anhören: ?start=Sekunden&duration=Sekunden, mit applySkips=true wie im Player ohne die übersprungenen Teile
     get("/items/{id}/clip") {
-        val clip = MediaLinkRequest(call.secondsParameter("start"), call.secondsParameter("duration"))
+        val clip = MediaLinkRequest(call.secondsParameter("start"), call.secondsParameter("duration"), call.request.queryParameters["applySkips"] == "true")
         call.respondClip(services, call.longParameter("id"), call.viewer(services), clip)
     }
 
@@ -184,7 +184,7 @@ fun Route.agentMediaRoutes(services: Services) {
         val id = call.longParameter("id")
         val item = services.items.get(id, call.viewer(services)) ?: notFound()
         val request = call.receive<MediaLinkRequest>().also(::checkClip)
-        val clip = request.takeIf { it.startSeconds != null || it.durationSeconds != null }
+        val clip = request.takeIf { it.startSeconds != null || it.durationSeconds != null || it.applySkips }
         val (token, expiresAt) = services.links.addMedia(item, call.currentUser(), clip)
         call.respond(LinkDto(call.publicUrl(services, "/api/links/$token"), expiresAt))
     }
@@ -300,11 +300,13 @@ private fun checkClip(clip: MediaLinkRequest) {
 
 private suspend fun ApplicationCall.respondClip(services: Services, itemId: Long, viewer: Viewer, clip: MediaLinkRequest) {
     checkClip(clip)
+    val item = services.items.get(itemId, viewer) ?: notFound()
     val files = services.items.files(itemId, viewer) ?: notFound()
     val bytes = services.extractor.audioClip(
         services.storedFile(files.audioPath).toPath(),
         clip.startSeconds ?: 0.0,
         clip.durationSeconds ?: DEFAULT_CLIP_SECONDS,
+        if (clip.applySkips) item.skips else emptyList(),
     ) ?: throw ApiException(HttpStatusCode.UnprocessableEntity, "Kein Ton an dieser Stelle (hinter dem Ende oder ohne Tonspur)")
     respondBytes(bytes, ContentType.Audio.MPEG)
 }

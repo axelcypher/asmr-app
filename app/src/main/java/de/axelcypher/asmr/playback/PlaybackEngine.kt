@@ -174,6 +174,9 @@ class PlaybackEngine(
     private var timerJob: Job? = null
     private var playJob: Job? = null
 
+    /** Pausiert, während [play] noch nach den Markern fragte: dann bleibt es dabei. */
+    private var pausedWhileLoading = false
+
     /** Was im Player der Zusatzspur steckt, mit den Markern von damals; null = nichts. */
     private val loadedLayers = arrayOfNulls<ItemDto>(LAYER_COUNT)
 
@@ -192,7 +195,10 @@ class PlaybackEngine(
                 }
             }
 
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncLayers()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                pausedWhileLoading = !playWhenReady
+                syncLayers()
+            }
 
             // Vorübergehend kein Audio-Fokus (Anruf, Navigation): Zusatzspuren schweigen mit.
             override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = syncLayers()
@@ -221,12 +227,13 @@ class PlaybackEngine(
         repeatBeforeAmbient = null
         // Wer schnell weitertippt, will nur den letzten Titel.
         playJob?.cancel()
+        pausedWhileLoading = false
         playJob = scope.launch {
             val session = sessionStore.current() ?: return@launch
             val current = withLatestSkips(queue)
             mainPlayer.setMediaSources(current.map { it.toMediaSource(session.serverUrl) }, startIndex, 0L)
             mainPlayer.prepare()
-            mainPlayer.play()
+            if (!pausedWhileLoading) mainPlayer.play()
             _player.update { it.copy(queue = current) }
             syncLayers()
         }
@@ -369,15 +376,15 @@ class PlaybackEngine(
         val current = withLatestSkips(listOf(item)).single()
         // Inzwischen entfernt oder durch einen anderen Sound ersetzt?
         val layer = _layers.value[slot]?.takeIf { it.item.id == item.id } ?: return
-        if (current.skips != layer.item.skips) {
-            updateLayer(slot) { it?.copy(item = current) }
-            settings.saveLayer(slot, current, layer.volume)
-        }
+        updateLayer(slot) { it?.copy(item = it.item.copy(skips = current.skips)) }
         val loaded = loadedLayers[slot]
-        if (loaded?.id == current.id && loaded.skips == current.skips) return
-        loadedLayers[slot] = current
-        layerPlayers[slot].setMediaSource(current.toMediaSource(session.serverUrl))
-        layerPlayers[slot].prepare()
+        if (loaded?.id != current.id || loaded.skips != current.skips) {
+            loadedLayers[slot] = current
+            layerPlayers[slot].setMediaSource(current.toMediaSource(session.serverUrl))
+            layerPlayers[slot].prepare()
+        }
+        // Zuletzt, denn währenddessen kann der Platz schon wieder frei werden.
+        if (current.skips != layer.item.skips) settings.saveLayer(slot, current, layer.volume)
     }
 
     /**

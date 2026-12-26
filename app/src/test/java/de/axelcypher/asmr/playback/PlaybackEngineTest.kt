@@ -383,6 +383,30 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun `zu grosse laenge vom server stuerzt nicht ab`() {
+        // Der letzte Teil beginnt erst hinter dem echten Ende der Datei.
+        engine.play(listOf(item(1, SkipDto(5.0, 300.1)).copy(durationSeconds = 301.0), item(2, SkipDto(5.0, 350.0)).copy(durationSeconds = 400.0)), 0)
+        engine.setLayer(0, item(3, SkipDto(2.0, 350.0)).copy(durationSeconds = 400.0))
+        until("nächster Titel") { engine.player.value.current?.id == 2L && status()[0] == Playing }
+        until("zu Ende") { status()[0] == Ended }
+        assertEquals((0..4).toSet(), heard[0].toSet())
+        until("Spur 2 läuft im Loop weiter") { status()[1] == Playing }
+        assertEquals((0..1).toSet(), heard[1].toSet())
+    }
+
+    @Test
+    fun `pause kurz nach dem antippen gilt`() {
+        engine.play(listOf(item(1)), 0)
+        until("läuft") { status()[0] == Playing }
+        answer = { delay(500); emptyMap() }
+        engine.play(listOf(item(2)), 0)
+        engine.togglePlay()
+        until("geladen, aber pausiert") { engine.player.value.current?.id == 2L && status()[0] == Paused }
+        engine.togglePlay()
+        until("läuft auf Wunsch") { status()[0] == Playing }
+    }
+
+    @Test
     fun `marker, die nichts uebrig lassen, spielen den ganzen titel`() {
         engine.play(listOf(item(1, SkipDto(0.0, 300.0))), 0)
         until("läuft") { status()[0] == Playing && engine.durationMs == SECONDS * 1_000L }

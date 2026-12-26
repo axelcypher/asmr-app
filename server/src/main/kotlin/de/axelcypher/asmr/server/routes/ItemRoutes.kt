@@ -151,7 +151,8 @@ private fun checkSkips(skips: List<SkipDto>, durationSeconds: Double?) {
     fun invalid(message: String): Nothing = throw ApiException(HttpStatusCode.BadRequest, message)
     if (skips.size > MAX_SKIPS) invalid("Höchstens $MAX_SKIPS übersprungene Teile je Track")
     skips.forEach { (start, end) ->
-        if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start) {
+        if (start < 0) invalid("Übersprungener Teil ungültig: der Anfang $start liegt vor dem Beginn des Tracks")
+        if (!start.isFinite() || !end.isFinite() || end <= start) {
             invalid("Übersprungener Teil ungültig: $start bis $end Sekunden, das Ende muss nach dem Anfang liegen")
         }
         if (durationSeconds != null && start >= durationSeconds) {

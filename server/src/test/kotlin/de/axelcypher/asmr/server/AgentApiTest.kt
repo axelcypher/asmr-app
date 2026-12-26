@@ -86,8 +86,8 @@ import kotlin.test.assertTrue
 private const val KEY = "agenten-schluessel-mit-genug-zeichen"
 
 private object FakeExtractor : MediaExtractor {
-    override suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double) =
-        if (startSeconds > 1000) null else "ton $startSeconds $durationSeconds".toByteArray()
+    override suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double, skips: List<SkipDto>) =
+        if (startSeconds > 1000) null else (listOf("ton", startSeconds, durationSeconds) + skips.map { "ohne ${it.startSeconds}-${it.endSeconds}" }).joinToString(" ").toByteArray()
 
     override suspend fun frame(file: Path, atSeconds: Double) =
         if (file.toString().endsWith(".mp4")) PNG else null
@@ -458,6 +458,12 @@ class AgentApiTest {
         assertEquals("audio", clip["type"]!!.jsonPrimitive.content)
         assertEquals("ton 30.0 60.0", Base64.getDecoder().decode(clip["data"]!!.jsonPrimitive.content).decodeToString())
         assertTrue("Kein Ton" in api.fails("listen_item", """{"itemId":$audio,"startSeconds":5000}"""))
+        // Einen Schnitt anhören, direkt oder über einen Link.
+        api.call("set_item_skips", """{"itemId":$audio,"skips":[{"startSeconds":40,"endSeconds":50}]}""")
+        val cut = api.raw("listen_item", """{"itemId":$audio,"startSeconds":37,"durationSeconds":6,"applySkips":true}""")["content"]!!.jsonArray[1]
+        assertEquals("ton 37.0 6.0 ohne 40.0-50.0", Base64.getDecoder().decode(cut.jsonObject["data"]!!.jsonPrimitive.content).decodeToString())
+        val cutLink = ApiJson.decodeFromString<LinkDto>(api.call("create_media_link", """{"itemId":$audio,"applySkips":true}""")).url
+        assertEquals("ton 0.0 180.0 ohne 40.0-50.0", api.http.get(cutLink.removePrefix("https://asmr.example")).bodyAsText())
         assertTrue("600" in api.fails("listen_item", """{"itemId":$audio,"durationSeconds":601}"""))
         assertEquals(4, api.raw("view_item_frames", """{"itemId":$video,"atSeconds":[1,2]}""")["content"]!!.jsonArray.size)
         assertTrue("Kein Bild" in api.fails("view_item_frames", """{"itemId":$audio,"atSeconds":[1]}"""))
@@ -823,6 +829,10 @@ class AgentApiTest {
             Files.write(heard, Base64.getDecoder().decode(content[1].jsonObject["data"]!!.jsonPrimitive.content))
             assertEquals(2.0, probe.probe(heard)!!.durationSeconds!!, 0.2)
             assertTrue("Kein Ton" in api.fails("listen_item", """{"itemId":$id,"startSeconds":60}"""))
+            api.call("set_item_skips", """{"itemId":$id,"skips":[{"startSeconds":1.5,"endSeconds":3}]}""")
+            val cut = api.raw("listen_item", """{"itemId":$id,"startSeconds":1,"applySkips":true}""")["content"] as JsonArray
+            Files.write(heard, Base64.getDecoder().decode(cut[1].jsonObject["data"]!!.jsonPrimitive.content))
+            assertEquals(2.5, probe.probe(heard)!!.durationSeconds!!, 0.2)
             api.call("view_item_frames", """{"itemId":$id,"atSeconds":[2]}""")
             assertTrue("Kein Bild" in api.fails("view_item_frames", """{"itemId":$id,"atSeconds":[60]}"""))
             val webp = root.resolve("bild.webp")
