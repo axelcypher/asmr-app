@@ -64,9 +64,24 @@ class HomeCallbacks(
 )
 
 @Composable
-fun HomeContent(home: HomeDto?, context: CardContext, callbacks: HomeCallbacks, footer: @Composable () -> Unit = {}) {
-    if (home == null) return
-    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+fun HomeContent(home: HomeDto?, failed: Boolean, context: CardContext, callbacks: HomeCallbacks, footer: @Composable () -> Unit = {}) {
+    if (home == null) {
+        // Auch ohne Inhalt scrollbar, sonst käme die Geste zum Aktualisieren nicht an.
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (failed) {
+                item {
+                    Text(
+                        "Die Übersicht konnte nicht geladen werden. Zum Aktualisieren nach unten ziehen.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                    )
+                }
+                item { footer() }
+            }
+        }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         if (home.creators.isNotEmpty()) {
             item { SectionTitle("ASMRtists", action = null) }
             item {

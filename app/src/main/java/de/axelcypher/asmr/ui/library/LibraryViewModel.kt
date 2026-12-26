@@ -49,6 +49,9 @@ data class LibraryUiState(
     val folders: List<FolderDto> = emptyList(),
     val items: List<ItemDto> = emptyList(),
     val isLoading: Boolean = false,
+    /** Nach unten gezogen: Ordner, Übersicht und Detailansicht laden gerade neu. */
+    val isRefreshing: Boolean = false,
+    val homeFailed: Boolean = false,
     val error: String? = null,
     val imports: List<ImportJobDto> = emptyList(),
     val update: AppUpdate? = null,
@@ -147,6 +150,21 @@ class LibraryViewModel(
 
     fun reload() = open(_state.value.path)
 
+    fun refresh() {
+        if (_state.value.isRefreshing) return
+        _state.update { it.copy(isRefreshing = true) }
+        viewModelScope.launch {
+            try {
+                reload()
+                loadHome().join()
+                loadJob?.join()
+                loadDetail().join()
+            } finally {
+                _state.update { it.copy(isRefreshing = false) }
+            }
+        }
+    }
+
     /** Eine Ebene hoch; false, wenn schon oben. */
     fun up(): Boolean {
         val path = _state.value.path
@@ -200,7 +218,13 @@ class LibraryViewModel(
     // --- Übersicht ------------------------------------------------------------------------------
 
     fun loadHome() = action(null) {
-        val home = client.home()
+        _state.update { it.copy(homeFailed = false) }
+        val home = try {
+            client.home()
+        } catch (e: Exception) {
+            if (e !is CancellationException) _state.update { it.copy(homeFailed = true) }
+            throw e
+        }
         _state.update {
             it.copy(
                 home = home, playlists = home.playlists, categories = home.categories,
@@ -480,8 +504,8 @@ class LibraryViewModel(
 
     // --- Intern ---------------------------------------------------------------------------------
 
-    private fun action(success: String?, block: suspend () -> Unit) {
-        viewModelScope.launch {
+    private fun action(success: String?, block: suspend () -> Unit): Job {
+        return viewModelScope.launch {
             try {
                 block()
                 success?.let { messageChannel.send(it) }

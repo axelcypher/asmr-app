@@ -251,7 +251,7 @@ ASMR_DATA_DIR=./tmp/data ASMR_MEDIA_DIR=./tmp/media ./gradlew :server:run
 
 ### Auto-Update
 
-Die App prüft beim Start die GitHub-Releases (Kanal im Menü wählbar):
+Die App prüft beim Start die GitHub-Releases (Kanal im Profil wählbar):
 
 - **Stabil:** Releases aus Tags `v*`
 - **Nightly:** Vorab-Release `nightly`, das jeder Push auf `main` ersetzt

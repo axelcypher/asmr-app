@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,8 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -32,18 +29,11 @@ import de.axelcypher.asmr.playback.TrackStatus
 import de.axelcypher.asmr.ui.AppIcons
 import de.axelcypher.asmr.ui.library.Cover
 
-enum class Tab { Library, Profile }
-
-/**
- * Untere Leiste: sobald etwas geladen ist, oben der laufende Track (öffnet den Player) mit
- * Spuren-Knopf und Play/Pause, darunter die Navigation.
- */
+/** Untere Leiste mit dem laufenden Track (öffnet den Player), Spuren-Knopf und Play/Pause; ohne Track keine Leiste. */
 @Composable
 fun NowPlayingBar(
     engine: PlaybackEngine,
     coverUrl: (ItemDto) -> String?,
-    tab: Tab,
-    onTab: (Tab) -> Unit,
     onOpenPlayer: () -> Unit,
     onPickLayer: (Int) -> Unit,
     /** Flyout mit allen Spuren; der Zustand liegt außen, damit es nach dem Aussuchen wieder aufgeht. */
@@ -54,21 +44,16 @@ fun NowPlayingBar(
     modifier: Modifier = Modifier,
 ) {
     val player by engine.player.collectAsStateWithLifecycle()
+    val item = player.current ?: return
     Column(
         modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .navigationBarsPadding(),
     ) {
-        player.current?.let { item ->
-            MiniPlayer(engine, player, item, coverUrl, onOpenPlayer, tracksOpen, onTracks = { onTracksOpen(!tracksOpen) })
-            if (tracksOpen) TracksFlyout(engine, coverUrl, height, onPickLayer, onDismiss = { onTracksOpen(false) })
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        }
-        Row(Modifier.fillMaxWidth().height(60.dp), verticalAlignment = Alignment.CenterVertically) {
-            TabButton(AppIcons.Library, "Bibliothek", tab == Tab.Library, Modifier.weight(1f)) { onTab(Tab.Library) }
-            TabButton(AppIcons.Person, "Profil", tab == Tab.Profile, Modifier.weight(1f)) { onTab(Tab.Profile) }
-        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        MiniPlayer(engine, player, item, coverUrl, onOpenPlayer, tracksOpen, onTracks = { onTracksOpen(!tracksOpen) })
+        if (tracksOpen) TracksFlyout(engine, coverUrl, height, onPickLayer, onDismiss = { onTracksOpen(false) })
     }
 }
 
@@ -114,20 +99,5 @@ private fun MiniPlayer(
                 modifier = Modifier.size(30.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun TabButton(icon: ImageVector, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(
-        modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(icon, contentDescription = null, tint = color)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = color)
     }
 }
