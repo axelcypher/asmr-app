@@ -626,7 +626,7 @@ class McpTools(private val services: Services) {
         ) { a, caller -> done(send(caller, HttpMethod.Delete, "/playlists/${a.requireLong("playlistId")}")) },
         Tool(
             "set_playlist_access",
-            "Kuratierte Playlist auf SSO-Gruppen und Benutzer einschränken; ersetzt die bisherige Regel. Besitzer und Admins sehen sie immer; ohne Gruppen und Benutzer nur diese. Die Tracks selbst bleiben in der Bibliothek sichtbar, dafür gibt es set_folder_access.",
+            "Geteilte (z.B. kuratierte) Playlist auf SSO-Gruppen und Benutzer einschränken; ersetzt die bisherige Regel. Besitzer und Admins sehen sie immer; ohne Gruppen und Benutzer nur diese. Die Tracks selbst bleiben in der Bibliothek sichtbar, dafür gibt es set_folder_access.",
             DESTRUCTIVE,
             listOf(
                 integer("playlistId", "ID der Playlist", required = true),
@@ -668,17 +668,17 @@ class McpTools(private val services: Services) {
             json(send(caller, HttpMethod.Post, "/users", encode(request)))
         },
         Tool(
-            "update_user", "Admin- oder Kurator-Rolle eines Benutzers ändern oder sein Passwort neu setzen. Neue Playlists eines Kurators sind für alle sichtbar; bisher private bleiben privat, außer mit sharePlaylists (Anzahl: privatePlaylists in list_users).", DESTRUCTIVE,
+            "update_user", "Admin- oder Kurator-Rolle eines Benutzers ändern oder sein Passwort neu setzen. Neue Playlists eines Kurators sind für alle sichtbar; bisher private bleiben privat, außer mit sharePlaylists (Anzahl: privatePlaylists). Ohne Kurator-Rolle bleiben geteilte Playlists geteilt, außer mit sharePlaylists false.", DESTRUCTIVE,
             listOf(
                 integer("userId", "ID des Benutzers", required = true),
                 flag("isAdmin", "Admin-Rechte"),
                 text("password", "Neues Passwort, mindestens 10 Zeichen"),
                 flag("isCurator", "Kurator: seine geteilten Playlists erscheinen bei allen unter Kuratiert"),
-                flag("sharePlaylists", "Nur mit isCurator true: auch die bisher privaten Playlists für alle sichtbar machen"),
+                flag("sharePlaylists", "Nur mit isCurator: true macht alle Playlists des Kontos für alle sichtbar, false alle privat; ohne Angabe bleiben sie, wie sie sind"),
             ),
         ) { a, caller ->
             val request = UpdateUserRequest(
-                a.boolean("isAdmin"), a.string("password"), a.boolean("isCurator"), a.boolean("sharePlaylists") ?: false,
+                a.boolean("isAdmin"), a.string("password"), a.boolean("isCurator"), a.boolean("sharePlaylists"),
             )
             json(send(caller, HttpMethod.Patch, "/users/${a.requireLong("userId")}", encode(request)))
         },

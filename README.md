@@ -43,7 +43,7 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
 - **Kuratierte Playlists:** Admins machen Konten zu Kuratoren (Weboberfläche → Benutzer). Neue Playlists
   eines Kurators sind für alle sichtbar und stehen in der App unter "Kuratiert"; bisher private bleiben
   privat, wenn der Admin sie beim Ernennen nicht ausdrücklich freigibt. Unter "Kuratiert" schränken Admins
-  einzelne Playlists wie Ordner auf SSO-Gruppen und/oder Benutzer ein. Die Regel gilt für die Playlist, nicht
+  diese und andere geteilte Playlists wie Ordner auf SSO-Gruppen und/oder Benutzer ein. Die Regel gilt für die Playlist, nicht
   für ihre Tracks; Tracks aus gesperrten Ordnern fehlen darin für alle, die den Ordner nicht sehen.
 - **Creator:** Links zu YouTube, Patreon, Fansly & Co. und ein Profilbild (Upload oder vom YouTube-Kanal).
 

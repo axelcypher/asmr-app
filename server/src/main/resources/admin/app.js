@@ -598,18 +598,31 @@ function accessEditor(access, rule, label, alwaysAllowedId) {
     h('input', { type: 'checkbox', checked: groups.has(g), onchange: (e) => (e.target.checked ? groups.add(g) : groups.delete(g)) }), g)));
   renderGroups();
   const newGroup = h('input', { type: 'text', placeholder: 'Gruppe hinzufügen', class: 'grow' });
+  // Wer eine Gruppe oder einen Benutzer wählt, meint die Einschränkung mit; sonst bliebe alles offen.
+  const addTyped = () => {
+    const name = newGroup.value.trim();
+    if (!name) return;
+    groups.add(name);
+    newGroup.value = '';
+    restricted.checked = true;
+    renderGroups();
+  };
+  newGroup.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addTyped(); } });
   const el = h('div', { class: 'stack' },
     h('label', { class: 'check' }, restricted, label),
     h('div', { class: 'muted small' }, access.ssoEnabled ? 'SSO-Gruppen' : 'SSO-Gruppen (greifen erst, wenn sich Benutzer per SSO anmelden)'),
     groupBox,
-    h('div', { class: 'row' }, newGroup, h('button', { onclick: () => { if (newGroup.value.trim()) { groups.add(newGroup.value.trim()); newGroup.value = ''; renderGroups(); } } }, '+')),
+    h('div', { class: 'row' }, newGroup, h('button', { onclick: addTyped }, '+')),
     h('div', { class: 'muted small' }, 'Benutzer'),
     h('div', { class: 'row' }, access.users.filter((u) => !u.isAdmin && u.id !== alwaysAllowedId).map((u) => h('label', { class: 'check' },
       h('input', { type: 'checkbox', checked: users.has(u.id), onchange: (e) => (e.target.checked ? users.add(u.id) : users.delete(u.id)) }),
       u.displayName || u.username))));
-  // Wer eine Gruppe ankreuzt, meint die Einschränkung mit; sonst bliebe alles offen.
   el.addEventListener('change', (e) => { if (e.target !== restricted && e.target.type === 'checkbox' && e.target.checked) restricted.checked = true; });
-  return { el, value: () => (restricted.checked ? { groups: [...groups], userIds: [...users] } : null) };
+  const value = () => {
+    addTyped();
+    return restricted.checked ? { groups: [...groups], userIds: [...users] } : null;
+  };
+  return { el, value };
 }
 
 async function folderPanel(panel, folder, refresh) {
@@ -885,29 +898,29 @@ async function creatorPanel(panel, name, after) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Kuratierte Playlists: wer sie sieht. Inhalt und Namen ändert der Kurator in der App.
+// Kuratierte und andere geteilte Playlists: wer sie sieht. Inhalt und Namen ändert der Kurator in der App.
 
 async function renderCurated(el, selectedId) {
   const [all, access] = await Promise.all([api('/playlists'), api('/admin/access')]);
-  // Eingeschränkte bleiben auch dann erreichbar, wenn der Besitzer kein Kurator mehr ist.
-  const playlists = all.filter((p) => p.isCurated || p.restricted);
+  // Auch andere geteilte: die eines früheren Kurators bleiben so erreichbar.
+  const playlists = all.filter((p) => p.shared).sort((a, b) => b.isCurated - a.isCurated);
   const panel = h('div', { class: 'panel' });
   const audience = (p) => {
-    if (!p.access) return 'Alle';
+    if (!p.access) return p.itemCount ? 'Alle' : 'Alle, sobald ein Track darin ist';
     const names = access.users.filter((u) => p.access.userIds.includes(u.id)).map((u) => u.displayName || u.username);
-    return [...p.access.groups, ...names].join(', ') || 'Nur Kurator und Admins';
+    return [...p.access.groups, ...names].join(', ') || 'Nur Besitzer und Admins';
   };
   const select = (p, row) => {
     el.querySelectorAll('tr.selected').forEach((r) => r.classList.remove('selected'));
     row.classList.add('selected');
-    const editor = accessEditor(access, p.access, 'Eingeschränkt (Kurator und Admins sehen sie immer)', access.users.find((u) => u.username === p.ownerName)?.id);
+    const editor = accessEditor(access, p.access, 'Eingeschränkt (Besitzer und Admins sehen sie immer)', access.users.find((u) => u.username === p.ownerName)?.id);
     const save = async () => {
       const body = editor.value();
       await api(`/playlists/${p.id}/access`, body ? { method: 'PUT', body } : { method: 'DELETE' });
     };
     clear(panel, h('div', { class: 'stack' },
       h('h2', {}, p.name),
-      h('p', { class: 'muted small' }, `von ${p.ownerName} · ${p.itemCount} Tracks`),
+      h('p', { class: 'muted small' }, `von ${p.ownerName} · ${p.itemCount === 1 ? '1 Track' : `${p.itemCount} Tracks`}`),
       h('h3', {}, 'Wer sieht diese Playlist?'),
       editor.el,
       h('p', { class: 'muted small' }, 'Gilt für die Playlist. Tracks aus gesperrten Ordnern fehlen darin für alle, die den Ordner nicht sehen dürfen.'),
@@ -917,19 +930,20 @@ async function renderCurated(el, selectedId) {
     const row = h('tr', { class: 'clickable', onclick: () => select(p, row) },
       h('td', {}, p.coverItemId ? h('img', { class: 'thumb', src: `/api/items/${p.coverItemId}/cover`, loading: 'lazy' }) : h('div', { class: 'thumb' })),
       h('td', {}, h('div', { class: 'title' }, p.name)),
-      h('td', {}, p.ownerName, !p.isCurated && h('div', { class: 'muted small' }, 'kein Kurator mehr')),
+      h('td', {}, p.ownerName, !p.isCurated && h('div', { class: 'muted small' }, 'geteilt, kein Kurator')),
       h('td', { class: 'muted' }, p.itemCount),
       h('td', { class: p.access ? '' : 'muted' }, audience(p)));
     return row;
   });
-  const curators = access.users.filter((u) => u.isCurator).map((u) => u.displayName || u.username);
+  const curators = access.users.filter((u) => u.isCurator)
+    .map((u) => (u.displayName || u.username) + (u.privatePlaylists ? ` (${u.privatePlaylists} private ${u.privatePlaylists === 1 ? 'Playlist' : 'Playlists'})` : ''));
   clear(el,
     h('h1', {}, 'Kuratierte Playlists'),
-    h('p', { class: 'muted' }, curators.length ? `Kuratoren: ${curators.join(', ')}` : 'Noch kein Kurator.', ' · ', h('a', { href: '#/users' }, 'Unter Benutzer festlegen')),
+    h('p', { class: 'muted' }, curators.length ? `Kuratoren: ${curators.join(', ')}` : 'Noch kein Kurator', ' · ', h('a', { href: '#/users' }, 'Unter Benutzer festlegen')),
     playlists.length === 0
       ? h('p', {}, 'Noch keine kuratierten Playlists. Playlists, die ein Kurator in der App anlegt, erscheinen hier.')
       : h('div', { class: 'split' }, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', {}), h('th', {}, 'Playlist'), h('th', {}, 'Kurator'), h('th', {}, 'Tracks'), h('th', {}, 'Sichtbar für'))),
+        h('thead', {}, h('tr', {}, h('th', {}), h('th', {}, 'Playlist'), h('th', {}, 'Von'), h('th', {}, 'Tracks'), h('th', {}, 'Sichtbar für'))),
         h('tbody', {}, rows)), panel));
   const index = playlists.findIndex((p) => p.id === selectedId);
   if (index >= 0) select(playlists[index], rows[index]);
@@ -955,16 +969,17 @@ function choose(title, text, options) {
 async function toggleCurator(user, update) {
   const name = user.displayName || user.username;
   if (user.isCurator) {
-    if (confirm(`${name} als Kurator entfernen? Bereits geteilte Playlists bleiben geteilt, stehen aber nicht mehr unter "Kuratiert". Einschränkungen gelten weiter.`)) {
-      await update(user, { isCurator: false }, 'Kurator entfernt');
-    }
+    const keep = await choose(`${name} als Kurator entfernen`,
+      'Was soll mit den geteilten Playlists passieren? Bleiben sie geteilt, gelten Einschränkungen weiter, sie stehen in der App aber nicht mehr unter "Kuratiert".',
+      [['Geteilt lassen', true], ['Alle privat machen', false]]);
+    if (keep !== undefined) await update(user, keep ? { isCurator: false } : { isCurator: false, sharePlaylists: false }, `${name} ist kein Kurator mehr`);
     return;
   }
   const count = user.privatePlaylists;
   const share = count === 0 ? false : await choose(`${name} zum Kurator machen`,
     `Neue Playlists sind dann für alle sichtbar. ${count === 1 ? 'Eine bisherige Playlist ist' : `${count} bisherige Playlists sind`} privat. Was soll damit passieren?`,
     [['Privat lassen', false], ['Für alle sichtbar machen', true]]);
-  if (share !== undefined) await update(user, { isCurator: true, sharePlaylists: share }, 'Zum Kurator gemacht');
+  if (share !== undefined) await update(user, share ? { isCurator: true, sharePlaylists: true } : { isCurator: true }, `${name} ist jetzt Kurator`);
 }
 
 async function renderUsers(el) {
@@ -979,7 +994,7 @@ async function renderUsers(el) {
   const update = async (user, body, done) => { if (await run(() => api(`/users/${user.id}`, { method: 'PATCH', body }), done) !== undefined) renderUsers(el); };
   clear(el,
     h('h1', {}, 'Benutzer'),
-    h('div', { class: 'card' }, h('table', {},
+    h('div', { class: 'card' }, h('table', { class: 'users' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Rolle'), h('th', {}, 'Anmeldung'), h('th', {}, 'SSO-Gruppen'), h('th', {}))),
       h('tbody', {}, users.map((u) => h('tr', {},
         h('td', {}, h('div', { class: 'title' }, u.displayName || u.username), h('div', { class: 'muted small' }, `@${u.username}`)),
@@ -987,7 +1002,7 @@ async function renderUsers(el) {
         h('td', { class: 'muted small' }, u.hasPassword ? 'Passwort' : 'nur SSO'),
         h('td', {}, u.groups.map((g) => h('span', { class: 'chip' }, g))),
         h('td', {}, h('div', { class: 'row' },
-          h('button', { onclick: () => toggleCurator(u, update) }, u.isCurator ? 'Kurator entfernen' : 'Zum Kurator'),
+          h('button', { onclick: () => toggleCurator(u, update) }, u.isCurator ? 'Kurator entfernen' : 'Zum Kurator machen'),
           u.id === state.me.id ? h('span', { class: 'muted small' }, 'du') : [
           h('button', { onclick: () => update(u, { isAdmin: !u.isAdmin }, u.isAdmin ? 'Admin-Rolle entfernt' : 'Zum Admin gemacht') }, u.isAdmin ? 'Admin entfernen' : 'Zum Admin'),
           h('button', { onclick: () => { const pw = prompt(`Neues Passwort für ${u.username} (min. 10 Zeichen):`); if (pw) update(u, { password: pw }, 'Passwort gesetzt'); } }, 'Passwort setzen'),

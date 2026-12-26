@@ -85,15 +85,19 @@ class UserStore(private val db: Database, private val now: () -> Long = System::
     suspend fun setPassword(userId: Long, password: String) =
         db.tx { update("UPDATE users SET password_hash = ? WHERE id = ?", Passwords.hash(password), userId) }
 
-    suspend fun delete(userId: Long) = db.tx { update("DELETE FROM users WHERE id = ?", userId) }
+    /** SQLite vergibt freie IDs neu: die Freigaben verschwinden deshalb in derselben Transaktion. */
+    suspend fun delete(userId: Long) = db.tx {
+        removeFromPlaylistAccess(userId)
+        update("DELETE FROM users WHERE id = ?", userId)
+    }
 
     suspend fun setAdmin(userId: Long, isAdmin: Boolean) =
         db.tx { update("UPDATE users SET is_admin = ? WHERE id = ?", isAdmin, userId) }
 
-    /** Mit [sharePlaylists] werden auch die bisher privaten Playlists des Kontos geteilt. */
-    suspend fun setCurator(userId: Long, isCurator: Boolean, sharePlaylists: Boolean = false) = db.tx {
+    /** [sharePlaylists] teilt alle Playlists des Kontos (true) oder macht sie privat (false). */
+    suspend fun setCurator(userId: Long, isCurator: Boolean, sharePlaylists: Boolean? = null) = db.tx {
         update("UPDATE users SET is_curator = ? WHERE id = ?", isCurator, userId)
-        if (sharePlaylists) update("UPDATE playlists SET shared = 1 WHERE owner_id = ?", userId)
+        if (sharePlaylists != null) update("UPDATE playlists SET shared = ? WHERE owner_id = ?", sharePlaylists, userId)
     }
 
     suspend fun createSession(userId: Long): String {

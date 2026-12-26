@@ -339,7 +339,6 @@ class AgentApiTest {
         val playlist = ApiJson.parseToJsonElement(
             api.call("create_playlist", """{"name":"Nacht","shared":true}"""),
         ).jsonObject["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
-        assertTrue("Nur kuratierte" in api.fails("set_playlist_access", """{"playlistId":$playlist}"""))
         api.call("update_user", """{"userId":${users.byUsername("agent")!!.id},"isCurator":true}""")
         assertTrue("familie" in api.call("set_playlist_access", """{"playlistId":$playlist,"groups":["familie"]}"""))
         assertTrue("familie" in api.call("get_playlist", """{"playlistId":$playlist}"""))

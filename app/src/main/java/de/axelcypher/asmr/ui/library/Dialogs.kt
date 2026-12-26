@@ -215,12 +215,25 @@ private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Uni
 }
 
 @Composable
-fun TextInputDialog(title: String, label: String, initial: String, confirm: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+fun TextInputDialog(
+    title: String,
+    label: String,
+    initial: String,
+    confirm: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+    hint: String? = null,
+) {
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { OutlinedTextField(text, { text = it }, label = { Text(label) }, singleLine = true) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(text, { text = it }, label = { Text(label) }, singleLine = true)
+                hint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
         confirmButton = { TextButton(onClick = { onConfirm(text.trim()) }, enabled = text.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )
@@ -229,6 +242,7 @@ fun TextInputDialog(title: String, label: String, initial: String, confirm: Stri
 /** Bestehende eigene Playlist wählen oder eine neue anlegen. */
 @Composable
 fun AddToPlaylistDialog(
+    newPlaylistHint: String?,
     playlists: List<de.axelcypher.asmr.api.PlaylistDto>,
     onPick: (Long) -> Unit,
     onCreate: (String) -> Unit,
@@ -247,6 +261,7 @@ fun AddToPlaylistDialog(
                     )
                 }
                 OutlinedTextField(newName, { newName = it }, label = { Text("Neue Playlist") }, singleLine = true)
+                newPlaylistHint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = { TextButton(onClick = { onCreate(newName.trim()) }, enabled = newName.isNotBlank()) { Text("Anlegen") } },

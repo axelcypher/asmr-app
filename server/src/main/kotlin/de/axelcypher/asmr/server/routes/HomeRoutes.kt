@@ -169,7 +169,9 @@ fun Route.homeRoutes(services: Services) {
         route("/{id}") {
             get {
                 val record = call.visiblePlaylist(services)
-                call.respond(playlistDetail(services, call.currentUser(), call.viewer(services), record))
+                val detail = playlistDetail(services, call.currentUser(), call.viewer(services), record)
+                if (!detail.playlist.isListedFor(call.currentUser())) notFound()
+                call.respond(detail)
             }
 
             patch {
@@ -184,25 +186,21 @@ fun Route.homeRoutes(services: Services) {
                 call.respond(HttpStatusCode.NoContent)
             }
 
-            // Sichtbarkeit kuratierter Playlists, nach demselben Muster wie bei Ordnern.
+            // Sichtbarkeit geteilter (vor allem kuratierter) Playlists, nach demselben Muster wie bei Ordnern.
             put("/access") {
                 call.requireAdmin()
                 val record = call.visiblePlaylist(services)
-                if (!record.isCurated && record.access == null) {
-                    throw ApiException(HttpStatusCode.BadRequest, "Nur kuratierte Playlists lassen sich einschränken")
-                }
-                val access = call.receive<PlaylistAccessDto>()
-                val unknown = access.userIds - services.users.list().map { it.id }.toSet()
+                if (!record.shared) throw ApiException(HttpStatusCode.BadRequest, "Die Playlist ist privat und nicht geteilt")
+                val unknown = services.playlists.restrict(record.id, call.receive<PlaylistAccessDto>())
                 if (unknown.isNotEmpty()) {
                     throw ApiException(HttpStatusCode.BadRequest, "Benutzer nicht gefunden: ${unknown.joinToString()}")
                 }
-                services.playlists.setAccess(record.id, access)
                 call.respond(HttpStatusCode.NoContent)
             }
 
             delete("/access") {
                 call.requireAdmin()
-                services.playlists.setAccess(call.visiblePlaylist(services).id, null)
+                services.playlists.removeAccess(call.visiblePlaylist(services).id)
                 call.respond(HttpStatusCode.NoContent)
             }
 
@@ -243,11 +241,13 @@ private suspend fun deleteStored(services: Services, path: String) = withContext
     runCatching { services.storedFile(path).delete() }
 }
 
-/** Kuratierte ohne einen sichtbaren Track (leer oder alles darin gesperrt) bekommen nur Besitzer und Admins. */
 private suspend fun playlists(services: Services, user: UserRecord, viewer: Viewer): List<PlaylistDto> =
     services.playlists.visibleTo(user)
         .map { playlistDetail(services, user, viewer, it).playlist }
-        .filter { !it.isCurated || it.itemCount > 0 || it.isMine || user.isAdmin }
+        .filter { it.isListedFor(user) }
+
+/** Ohne einen sichtbaren Track (leer oder alles darin gesperrt) bekommen sie nur Besitzer und Admins. */
+private fun PlaylistDto.isListedFor(user: UserRecord) = itemCount > 0 || isMine || user.isAdmin
 
 private suspend fun playlistDetail(services: Services, user: UserRecord, viewer: Viewer, record: PlaylistRecord): PlaylistDetailDto {
     val items = services.items.byIds(viewer, services.playlists.itemIds(record.id))

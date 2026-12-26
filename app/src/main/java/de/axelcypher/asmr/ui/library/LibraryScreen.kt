@@ -473,7 +473,7 @@ private fun LibraryDialogs(
         LibraryDialog.NewPlaylist -> TextInputDialog("Neue Playlist", "Name", "", "Anlegen", onConfirm = {
             viewModel.createPlaylist(it)
             onClose()
-        }, onDismiss = onClose)
+        }, onDismiss = onClose, hint = state.newPlaylistHint)
         is LibraryDialog.Edit -> ItemEditor(dialog.item, state.triggerCatalog, onSave = { request ->
             viewModel.saveItem(dialog.item.id, request)
             onClose()
@@ -503,6 +503,7 @@ private fun LibraryDialogs(
             },
         )
         is LibraryDialog.AddToPlaylist -> AddToPlaylistDialog(
+            newPlaylistHint = state.newPlaylistHint,
             playlists = state.playlists,
             onPick = {
                 viewModel.addToPlaylist(dialog.item, it, null)
@@ -562,7 +563,7 @@ private fun LibraryDialogs(
             name = dialog.playlist.name,
             overview = state.access,
             rule = dialog.playlist.access,
-            hint = "Kurator und Admins sehen die Playlist immer.",
+            hint = "Besitzer und Admins sehen die Playlist immer.",
             onSave = { restricted, groups, users ->
                 viewModel.savePlaylistAccess(dialog.playlist.id, if (restricted) PlaylistAccessDto(groups, users) else null)
                 onClose()

@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 data class LibraryUiState(
     val serverUrl: String = "",
     val isAdmin: Boolean = false,
+    val isCurator: Boolean = false,
     /** Aktueller Ordner, "" ist die oberste Ebene. */
     val path: String = "",
     val folders: List<FolderDto> = emptyList(),
@@ -80,6 +81,8 @@ data class LibraryUiState(
     val triggerCatalog: List<Pair<String, List<String>>> = de.axelcypher.asmr.api.TRIGGER_CATALOG,
 ) {
     val runningImports get() = imports.count { it.status == ImportStatus.QUEUED || it.status == ImportStatus.RUNNING }
+    /** Ein Kurator soll vor dem Anlegen wissen, dass die Playlist öffentlich ist. */
+    val newPlaylistHint get() = if (isCurator) "Du bist Kurator: Neue Playlists sind sofort für alle sichtbar." else null
     val breadcrumbs: List<String> get() = if (path.isEmpty()) emptyList() else path.split('/')
 }
 
@@ -131,7 +134,7 @@ class LibraryViewModel(
                 _state.update { it.copy(folders = listing.folders, items = listing.items, isLoading = false, offline = false) }
                 // Rolle bei jedem Laden auffrischen: ein einzelner Fehlschlag (Server-Neustart, Funkloch)
                 // darf die Admin-Funktionen nicht bis zum App-Neustart abschalten.
-                runCatching { client.me() }.getOrNull()?.let { me -> _state.update { it.copy(isAdmin = me.isAdmin) } }
+                runCatching { client.me() }.getOrNull()?.let { me -> _state.update { it.copy(isAdmin = me.isAdmin, isCurator = me.isCurator) } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

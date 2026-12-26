@@ -45,7 +45,7 @@ data class UserDto(
     val groups: List<String> = emptyList(),
     /** Geteilte Playlists eines Kurators erscheinen bei allen unter "Kuratiert". */
     val isCurator: Boolean = false,
-    /** Playlists, die nur der Besitzer sieht; nur in der Benutzerliste der Admins gefüllt. */
+    /** Playlists, die nur der Besitzer sieht; nur in Antworten der Benutzerverwaltung gefüllt. */
     val privatePlaylists: Int = 0,
 )
 
@@ -303,8 +303,8 @@ data class UpdateUserRequest(
     val isAdmin: Boolean? = null,
     val password: String? = null,
     val isCurator: Boolean? = null,
-    /** Nur zusammen mit [isCurator] = true: teilt auch die bisher privaten Playlists. */
-    val sharePlaylists: Boolean = false,
+    /** Nur zusammen mit [isCurator]: true teilt alle Playlists des Kontos, false macht alle privat, null lässt sie. */
+    val sharePlaylists: Boolean? = null,
 )
 
 @Serializable

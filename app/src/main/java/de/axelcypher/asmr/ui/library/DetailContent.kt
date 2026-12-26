@@ -131,7 +131,7 @@ private fun DetailHeader(detail: Detail, state: LibraryUiState, context: CardCon
                     playlist.status(sharedLabel = "Geteilt mit allen"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                val setsAccess = context.isAdmin && (playlist.isCurated || playlist.restricted && playlist.shared)
+                val setsAccess = context.isAdmin && playlist.shared
                 if (setsAccess && !playlist.isMine) {
                     OutlinedButton(onClick = { callbacks.onPlaylistAccess(playlist) }) { Text("Zugriff festlegen") }
                 }

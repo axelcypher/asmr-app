@@ -107,3 +107,8 @@ svg.icon { width: 20px; height: 20px; fill: currentColor; }
 audio { width: 100%; }
 dialog { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; max-width: 460px; }
 dialog::backdrop { background: #000a; }
+@media (max-width: 800px) {
+  table.users thead { display: none; }
+  table.users tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.users td { display: block; border: 0; padding: 3px 0; }
+}

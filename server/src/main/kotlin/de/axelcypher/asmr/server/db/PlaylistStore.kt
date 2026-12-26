@@ -2,6 +2,7 @@ package de.axelcypher.asmr.server.db
 
 import de.axelcypher.asmr.api.PlaylistAccessDto
 import de.axelcypher.asmr.api.PlaylistDto
+import java.sql.Connection
 import java.sql.ResultSet
 
 data class PlaylistRecord(
@@ -55,24 +56,19 @@ class PlaylistStore(private val db: Database, private val now: () -> Long = Syst
         query("SELECT owner_id, COUNT(*) FROM playlists WHERE shared = 0 GROUP BY owner_id") { it.getLong(1) to it.getInt(2) }.toMap()
     }
 
-    /** null hebt die Einschränkung auf. */
-    suspend fun setAccess(id: Long, access: PlaylistAccessDto?) = db.tx {
-        if (access == null) {
-            update("DELETE FROM playlist_access WHERE playlist_id = ?", id)
-        } else {
+    /** Liefert unbekannte Benutzer-IDs aus [access]; dann bleibt alles, wie es war. */
+    suspend fun restrict(id: Long, access: PlaylistAccessDto): List<Long> = db.tx {
+        val unknown = access.userIds - query("SELECT id FROM users") { it.getLong(1) }.toSet()
+        if (unknown.isEmpty()) {
             update(
                 "INSERT OR REPLACE INTO playlist_access (playlist_id, groups, user_ids) VALUES (?, ?, ?)",
                 id, encodeGroups(access.groups), encodeUserIds(access.userIds),
             )
         }
+        unknown
     }
 
-    /** SQLite vergibt freie IDs neu: ein späterer Benutzer darf die Rechte des gelöschten nicht erben. */
-    suspend fun removeUser(userId: Long) = db.tx {
-        query("SELECT playlist_id, user_ids FROM playlist_access") { it.getLong(1) to decodeUserIds(it.getString(2)) }
-            .filter { (_, ids) -> userId in ids }
-            .forEach { (id, ids) -> update("UPDATE playlist_access SET user_ids = ? WHERE playlist_id = ?", encodeUserIds(ids - userId), id) }
-    }
+    suspend fun removeAccess(id: Long) = db.tx { update("DELETE FROM playlist_access WHERE playlist_id = ?", id) }
 
     /** Track-IDs in Reihenfolge. */
     suspend fun itemIds(id: Long): List<Long> = db.tx {
@@ -115,3 +111,8 @@ class PlaylistStore(private val db: Database, private val now: () -> Long = Syst
             FROM playlists p JOIN users u ON u.id = p.owner_id LEFT JOIN playlist_access a ON a.playlist_id = p.id"""
     }
 }
+
+internal fun Connection.removeFromPlaylistAccess(userId: Long) =
+    query("SELECT playlist_id, user_ids FROM playlist_access") { it.getLong(1) to decodeUserIds(it.getString(2)) }
+        .filter { (_, ids) -> userId in ids }
+        .forEach { (id, ids) -> update("UPDATE playlist_access SET user_ids = ? WHERE playlist_id = ?", encodeUserIds(ids - userId), id) }

@@ -69,8 +69,8 @@ fun Route.userRoutes(services: Services) {
         val id = call.longParameter("id")
         services.users.byId(id) ?: throw ApiException(HttpStatusCode.NotFound, "Nicht gefunden")
         val request = call.receive<de.axelcypher.asmr.api.UpdateUserRequest>()
-        if (request.sharePlaylists && request.isCurator != true) {
-            throw ApiException(HttpStatusCode.BadRequest, "sharePlaylists geht nur beim Ernennen zum Kurator")
+        if (request.sharePlaylists != null && request.isCurator == null) {
+            throw ApiException(HttpStatusCode.BadRequest, "sharePlaylists geht nur zusammen mit isCurator")
         }
         request.password?.let(::checkPassword)
         request.isAdmin?.let { makeAdmin ->
@@ -79,7 +79,7 @@ fun Route.userRoutes(services: Services) {
         }
         request.isCurator?.let { services.users.setCurator(id, it, request.sharePlaylists) }
         request.password?.let { services.users.setPassword(id, it) }
-        call.respond(services.users.byId(id)!!.toDto())
+        call.respond(services.users.byId(id)!!.toDto(services.playlists.privateCounts()[id] ?: 0))
     }
 
     delete("/users/{id}") {
@@ -88,7 +88,6 @@ fun Route.userRoutes(services: Services) {
         if (id == admin.id) throw ApiException(HttpStatusCode.BadRequest, "Das eigene Konto kann nicht gelöscht werden")
         services.users.byId(id) ?: notFound()
         services.folderAccess.removeUser(id)
-        services.playlists.removeUser(id)
         services.users.delete(id)
         call.respond(HttpStatusCode.NoContent)
     }

@@ -27,6 +27,7 @@ import de.axelcypher.asmr.server.db.FolderAccessStore
 import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.UserStore
+import de.axelcypher.asmr.server.db.update
 import de.axelcypher.asmr.server.imports.Downloader
 import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.library.LibraryScanner
@@ -399,6 +400,25 @@ class LibraryApiTest {
     }
 
     @Test
+    fun `datenbank ohne kuratoren wird uebernommen`() = runBlocking {
+        val url = "jdbc:sqlite:${root.resolve("alt.db")}"
+        Database.open(url).also { old ->
+            val kim = UserStore(old).create("kim", "geheimes-passwort", isAdmin = false)
+            PlaylistStore(old).create(kim.id, "Alt", shared = false)
+            old.tx {
+                update("DROP TABLE playlist_access")
+                update("ALTER TABLE users DROP COLUMN is_curator")
+                update("PRAGMA user_version = 10")
+            }
+        }.close()
+        val upgraded = Database.open(url)
+        val kim = UserStore(upgraded).byUsername("kim")!!
+        assertFalse(kim.isCurator)
+        assertEquals(listOf("Alt" to false), PlaylistStore(upgraded).visibleTo(kim).map { it.name to it.shared })
+        upgraded.close()
+    }
+
+    @Test
     fun `kuratierte playlists`() = api { client ->
         file("Gibi/tapping.mp3")
         file("Spicy/late.mp3")
@@ -441,7 +461,7 @@ class LibraryApiTest {
         assertEquals(1, listed.single { it.id == kim.id }.privatePlaylists)
         assertEquals(HttpStatusCode.Forbidden, patchKim(UpdateUserRequest(isCurator = true), kimToken).status)
         assertEquals(HttpStatusCode.BadRequest, patchKim(UpdateUserRequest(sharePlaylists = true)).status)
-        assertTrue(patchKim(UpdateUserRequest(isCurator = true)).body<UserDto>().isCurator)
+        assertTrue(patchKim(UpdateUserRequest(isCurator = true)).body<UserDto>().let { it.isCurator && it.privatePlaylists == 1 })
         assertTrue(seenBy(aliceToken).isEmpty())
         assertTrue(seenBy(admin).isEmpty())
         assertEquals(HttpStatusCode.NotFound, restrict(diary, PlaylistAccessDto()))
@@ -455,6 +475,7 @@ class LibraryApiTest {
         val forAlice = seenBy(aliceToken).single()
         assertEquals("Einschlafen" to 1, forAlice.name to forAlice.itemCount)
         assertTrue(forAlice.isCurated)
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/playlists/${night.id}") { bearerAuth(aliceToken) }.status, "verrät auch den Namen nicht")
         assertEquals(setOf("Einschlafen", "Nacht"), seenBy(admin).map { it.name }.toSet())
 
         // Einschränken dürfen nur Admins; danach zählen Gruppe, Freigabe, Besitzer und Admin.
@@ -478,10 +499,15 @@ class LibraryApiTest {
         patchKim(UpdateUserRequest(isCurator = false))
         assertTrue(seenBy(bobToken).none { it.id == sleep.id })
         assertFalse(seenBy(aliceToken).single { it.id == sleep.id }.isCurated)
-        assertEquals(HttpStatusCode.BadRequest, restrict(night, PlaylistAccessDto()))
+        assertTrue(seenBy(aliceToken).none { it.id == night.id })
+        assertEquals(HttpStatusCode.NoContent, restrict(night, PlaylistAccessDto()))
         client.delete("/api/playlists/${sleep.id}/access") { bearerAuth(admin) }
         assertTrue(seenBy(bobToken).any { it.id == sleep.id })
         assertFalse(create("Wieder privat").shared)
+
+        // Beim Entfernen lassen sich alle wieder privat machen.
+        patchKim(UpdateUserRequest(isCurator = false, sharePlaylists = false))
+        assertTrue(seenBy(bobToken).isEmpty())
 
         // Auf Wunsch gibt das Ernennen auch die privaten frei.
         patchKim(UpdateUserRequest(isCurator = true, sharePlaylists = true))
