@@ -2,6 +2,7 @@ package de.axelcypher.asmr.playback
 
 import android.content.Context
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -9,6 +10,8 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.test.utils.FakeRenderer
 import androidx.test.core.app.ApplicationProvider
 import de.axelcypher.asmr.api.ItemDto
@@ -20,9 +23,11 @@ import de.axelcypher.asmr.playback.TrackStatus.Error
 import de.axelcypher.asmr.playback.TrackStatus.Off
 import de.axelcypher.asmr.playback.TrackStatus.Paused
 import de.axelcypher.asmr.playback.TrackStatus.Playing
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -52,6 +57,9 @@ class PlaybackEngineTest {
 
     private lateinit var engine: PlaybackEngine
 
+    /** Fehler für die nächsten Zugriffe, danach antwortet der "Server" wieder. */
+    private val failures = ConcurrentLinkedQueue<IOException>()
+
     @Before
     fun start() {
         val session = SessionStore(PreferenceDataStoreFactory.create { folder.root.resolve("session.preferences_pb") })
@@ -59,7 +67,12 @@ class PlaybackEngineTest {
         val settings = PlaybackSettings(PreferenceDataStoreFactory.create { folder.root.resolve("settings.preferences_pb") })
         engine = PlaybackEngine(
             ApplicationProvider.getApplicationContext<Context>(), session, settings,
-            dataSourceFactory = { ByteArrayDataSource { uri -> if (uri.path!!.contains("/$BROKEN/")) ByteArray(64) else SILENCE } },
+            dataSourceFactory = {
+                ByteArrayDataSource { uri ->
+                    failures.poll()?.let { throw it }
+                    if (uri.path!!.contains("/$BROKEN/")) ByteArray(64) else SILENCE
+                }
+            },
             // Ohne Tonausgabe: die Position folgt dann genau der Testuhr.
             renderersFactory = { _, _, _, _, _ -> arrayOf(FakeRenderer(C.TRACK_TYPE_AUDIO)) },
         )
@@ -96,7 +109,12 @@ class PlaybackEngineTest {
         engine.sessionPlayer.pause()
         until("Zusatzspuren pausiert") { status() == listOf(Ended, Paused, Paused) }
         assertFalse(engine.player.value.isPlaying)
-        assertEquals(Player.STATE_ENDED, engine.sessionPlayer.playbackState)
+        // Weiter geht es nur mit den Zusatzspuren, die Hauptspur fängt nicht von vorne an.
+        engine.sessionPlayer.play()
+        until("Zusatzspuren wieder da") { status() == listOf(Ended, Playing, Playing) }
+        engine.togglePlay()
+        engine.togglePlay()
+        until("ebenso in der App") { status() == listOf(Ended, Playing, Playing) }
     }
 
     @Test
@@ -200,6 +218,25 @@ class PlaybackEngineTest {
         until("beide laufen") { status() == listOf(Playing, Playing, null) }
     }
 
+    @Test
+    fun `kurzer ausfall beendet keine spur`() {
+        repeat(2) { failures += notFound() }
+        failures += IOException("WLAN weg")
+        startThree()
+    }
+
+    @Test
+    fun `dauerhaft abgelehnte spur versucht es langsam weiter`() {
+        repeat(12) { failures += notFound() }
+        engine.play(listOf(item(1)), 0)
+        until("aufgegeben") { engine.mainPlayer.playerError != null }
+        until("nach einer Minute wieder da") { status()[0] == Playing }
+    }
+
+    private fun notFound() = HttpDataSource.InvalidResponseCodeException(
+        404, "Not Found", null, emptyMap(), DataSpec(Uri.parse("http://asmr.test")), ByteArray(0),
+    )
+
     private fun idle() = repeat(20) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
         Thread.sleep(5)
@@ -217,7 +254,7 @@ class PlaybackEngineTest {
 
     /** Lässt die Uhr in kleinen Schritten laufen; die Player-Threads brauchen dazwischen echte Zeit. */
     private fun until(what: String, condition: () -> Boolean) {
-        repeat(1_000) {
+        repeat(4_000) {
             if (condition()) return
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
             Thread.sleep(5)

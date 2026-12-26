@@ -108,17 +108,20 @@ class PlaybackEngine(
         var skipped = 0
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                if (!isRecoverable(error.errorCode)) {
+                // Vom Server dauerhaft abgelehnt, z.B. gelöscht; kann aber auch an einem Neustart liegen.
+                val refused = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                if (refused || !isRecoverable(error.errorCode)) {
                     // Höchstens eine Runde, falls (bei Loop: Alle) gar nichts abspielbar ist.
                     if (player.hasNextMediaItem() && player.repeatMode != Player.REPEAT_MODE_ONE && ++skipped < player.mediaItemCount) {
                         player.seekToNextMediaItem()
                         player.prepare()
+                        return
                     }
-                    return
+                    if (!refused) return
                 }
                 attempts++
                 scope.launch {
-                    delay((attempts * 5_000L).coerceAtMost(30_000L))
+                    delay(if (refused) REFUSED_RETRY_MS else (attempts * 5_000L).coerceAtMost(30_000L))
                     // Wer inzwischen pausiert oder die Spur ausgeschaltet hat, will nichts mehr laden;
                     // das nächste Play setzt dann neu an.
                     if (player.playerError != null && player.playWhenReady) player.prepare()
@@ -135,7 +138,7 @@ class PlaybackEngine(
     }
 
     /** Für die MediaSession: gilt als laufend, solange noch eine Zusatzspur spielt. */
-    val sessionPlayer = MixSessionPlayer(mainPlayer) { layersActive() }
+    val sessionPlayer = MixSessionPlayer(mainPlayer, ::hasLayers) { focus.suppressed }
 
     private val focus = LayerFocus(
         context,
@@ -144,8 +147,8 @@ class PlaybackEngine(
         onSuppressedChanged = ::syncLayers,
     )
 
-    /** [playAmbient] hat den Loop eingeschaltet; der nächste normale Titel schaltet ihn wieder aus. */
-    private var loopedAmbient = false
+    /** Loop-Einstellung, bevor [playAmbient] auf Endlos gestellt hat; gilt wieder ab dem nächsten Titel. */
+    private var repeatBeforeAmbient: Int? = null
 
     private val _player = MutableStateFlow(PlayerState())
     val player: StateFlow<PlayerState> = _player
@@ -191,8 +194,8 @@ class PlaybackEngine(
     // --- Hauptspur ------------------------------------------------------------------------------
 
     fun play(queue: List<ItemDto>, startIndex: Int) {
-        if (loopedAmbient) mainPlayer.repeatMode = Player.REPEAT_MODE_OFF
-        loopedAmbient = false
+        repeatBeforeAmbient?.let { mainPlayer.repeatMode = it }
+        repeatBeforeAmbient = null
         scope.launch {
             val session = sessionStore.current() ?: return@launch
             mainPlayer.setMediaItems(queue.map { it.toMediaItem(session.serverUrl) }, startIndex, 0L)
@@ -212,8 +215,10 @@ class PlaybackEngine(
         if (_player.value.isPlaying && _player.value.current?.id == item.id) return null
         if (_player.value.isPlaying) return slotFor(_layers.value, item.id).also { setLayer(it, item) }
         play(listOf(item), 0)
+        repeatBeforeAmbient = mainPlayer.repeatMode
         mainPlayer.repeatMode = Player.REPEAT_MODE_ONE
-        loopedAmbient = true
+        // Liegt der Sound noch als Zusatzspur bereit, liefe er sonst doppelt.
+        _layers.value.forEachIndexed { slot, layer -> if (layer?.item?.id == item.id && layer.enabled) toggleLayer(slot) }
         return null
     }
 
@@ -231,7 +236,8 @@ class PlaybackEngine(
         if (_player.value.isPlaying) {
             mainPlayer.pause()
         } else if (mainPlayer.mediaItemCount > 0) {
-            if (mainPlayer.playbackState == Player.STATE_ENDED) mainPlayer.seekToDefaultPosition()
+            // Laufen nach dem Ende nur noch Zusatzspuren, geht es auch nur mit ihnen weiter.
+            if (mainPlayer.playbackState == Player.STATE_ENDED && !hasLayers()) mainPlayer.seekToDefaultPosition()
             // Nach Fehler oder Stopp (Kopfhörer, weggewischte Benachrichtigung) neu laden.
             if (mainPlayer.playbackState == Player.STATE_IDLE) mainPlayer.prepare()
             mainPlayer.play()
@@ -246,7 +252,7 @@ class PlaybackEngine(
 
     /** Aus → alle → einzeln → aus. */
     fun cycleRepeatMode() {
-        loopedAmbient = false
+        repeatBeforeAmbient = null
         mainPlayer.repeatMode = when (mainPlayer.repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
@@ -438,6 +444,9 @@ class PlaybackEngine(
         sessionPlayer.refresh()
     }
 
+    /** Eine Zusatzspur ist an und spielbar, auch wenn sie gerade mit pausiert oder bei einem Anruf schweigt. */
+    private fun hasLayers() = _layers.value.any { it?.enabled == true && it.status != TrackStatus.Error }
+
     private fun layersActive() =
         _layers.value.any { it?.status == TrackStatus.Playing || it?.status == TrackStatus.Loading }
 
@@ -463,6 +472,8 @@ class PlaybackEngine(
         .build()
 
     private companion object {
+        /** Ohne nächsten Titel zum Ausweichen: langsam weiter probieren. */
+        const val REFUSED_RETRY_MS = 60_000L
         const val SEEK_STEP_MS = 15_000L
         const val MIN_BUFFER_MS = 60_000
         const val MAX_BUFFER_MS = 30 * 60_000
