@@ -88,8 +88,8 @@ class McpTools(private val services: Services) {
                 flag("ambient", "Nur Ambiente"),
                 flag("untagged", "Nur Tracks ohne Trigger"),
                 flag("unrated", "Nur Tracks, deren Trigger noch niemand bestätigt hat. Bewertete fallen heraus, daher immer Seite 0 abrufen"),
-                number("minDuration", "Mindestlänge in Sekunden"),
-                number("maxDuration", "Höchstlänge in Sekunden"),
+                number("minDuration", "Mindestlänge in Sekunden, ohne übersprungene Teile"),
+                number("maxDuration", "Höchstlänge in Sekunden, ohne übersprungene Teile"),
                 text("sort", "Reihenfolge, Standard TITLE; ADDED zeigt die neuesten zuerst", values = listOf("TITLE", "ADDED", "RANDOM")),
                 integer("page", "Seite ab 0"),
                 integer("pageSize", "Einträge je Seite, 1 bis 200, Standard 60"),
@@ -113,7 +113,7 @@ class McpTools(private val services: Services) {
             json(get(caller, "/items", *query.toTypedArray()))
         },
         Tool(
-            "get_item", "Ein Track mit Beschreibung, Triggern samt Stärke, Ordner, Quelle und Länge.", READ,
+            "get_item", "Ein Track mit Beschreibung, Triggern samt Stärke, Ordner, Quelle, Länge der Datei und übersprungenen Teilen (skips).", READ,
             listOf(integer("itemId", "ID des Tracks", required = true)),
         ) { a, caller -> json(get(caller, "/items/${a.requireLong("itemId")}")) },
         Tool(
@@ -146,6 +146,33 @@ class McpTools(private val services: Services) {
             val (levels, hint) = catalogLevels(caller, a.levels("levels")!!)
             val body = encode(UpdateItemRequest(levelChanges = levels))
             forEachId(a.ids("itemIds"), hint) { send(caller, HttpMethod.Patch, "/items/$it", body) }
+        },
+        Tool(
+            "set_item_skips",
+            "Track beschneiden, ohne die Datei zu ändern: Der Player überspringt diese Teile (Intro, Outro, lange Pausen). " +
+                "Ersetzt ALLE bisherigen Teile, also vorhandene (get_item, skips) mit angeben; eine leere Liste spielt wieder alles. " +
+                "Zeiten in Sekunden der unveränderten Datei, wie bei listen_item. Überlappende Teile werden zusammengelegt.",
+            WRITE,
+            listOf(
+                integer("itemId", "ID des Tracks", required = true),
+                skipList("skips", "Zu überspringende Teile, z.B. [{\"startSeconds\": 0, \"endSeconds\": 12.5}]", required = true),
+            ),
+        ) { a, caller ->
+            json(send(caller, HttpMethod.Patch, "/items/${a.requireLong("itemId")}", encode(UpdateItemRequest(skips = a.skips("skips")))))
+        },
+        Tool(
+            "find_pauses",
+            "Stille Stellen eines Tracks finden, als Vorschlag für set_item_skips; ändert nichts. Liest die ganze Datei, das kann bei langen Tracks Minuten dauern. " +
+                "ASMR ist oft leise: vor dem Überspringen mit listen_item prüfen, ob dort wirklich nichts ist, und an beiden Rändern etwa eine halbe Sekunde stehen lassen.",
+            READ,
+            listOf(
+                integer("itemId", "ID des Tracks", required = true),
+                number("minSeconds", "Mindestlänge einer Pause in Sekunden, 0.5 bis 3600, Standard 5"),
+                number("thresholdDb", "Was als still gilt, in dB von -90 bis -10, Standard -45. Näher an 0 findet mehr"),
+            ),
+        ) { a, caller ->
+            val query = listOf("minSeconds", "thresholdDb").mapNotNull { name -> a.double(name)?.let { name to it } }
+            json(get(caller, "/items/${a.requireLong("itemId")}/pauses", *query.toTypedArray()))
         },
         Tool(
             "move_items", "Einen oder mehrere Tracks in einen Ordner verschieben (auch auf dem NAS).", WRITE,
@@ -187,7 +214,7 @@ class McpTools(private val services: Services) {
     private fun media() = listOf(
         Tool(
             "listen_item",
-            "Ausschnitt eines Tracks als Audio (MP3, Stereo) zum direkten Anhören. Für lange Tracks mehrere Stellen anhören. " +
+            "Ausschnitt eines Tracks als Audio (MP3, Stereo) zum direkten Anhören. Für lange Tracks mehrere Stellen anhören. Zeiten gelten in der ganzen Datei, übersprungene Teile (skips) sind mit zu hören. " +
                 "Kommt kein Ton an: create_media_link mit startSeconds und durationSeconds.",
             READ,
             listOf(

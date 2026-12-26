@@ -208,6 +208,7 @@ class LibraryViewModel(
                 imageVersion = maxOf(it.imageVersion, home.imageVersion),
             )
         }
+        offlineStore.refreshSkips()
         runCatching { client.catalog() }.getOrNull()?.let { catalog ->
             _state.update { it.copy(triggerCatalog = catalog.triggers.map { group -> group.name to group.triggers }) }
         }

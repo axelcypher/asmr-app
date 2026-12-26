@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.playedSeconds
 import de.axelcypher.asmr.playback.LAYER_COUNT
 import de.axelcypher.asmr.playback.OfflineStore
 import de.axelcypher.asmr.playback.trackNumber
@@ -121,7 +122,7 @@ private fun DownloadedCard(item: ItemDto, offline: OfflineStore, onPlay: () -> U
             }
         }
         Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val details = listOfNotNull(item.creator, item.durationSeconds?.let(::formatDuration))
+        val details = listOfNotNull(item.creator, item.playedSeconds?.let(::formatDuration))
         if (details.isNotEmpty()) {
             Text(
                 details.joinToString(" · "),

@@ -1,7 +1,10 @@
 package de.axelcypher.asmr.server.routes
 
 import de.axelcypher.asmr.api.ItemSort
+import de.axelcypher.asmr.api.SkipDto
+import de.axelcypher.asmr.api.SkipsDto
 import de.axelcypher.asmr.api.UpdateItemRequest
+import de.axelcypher.asmr.api.playedParts
 import de.axelcypher.asmr.server.ApiException
 import de.axelcypher.asmr.server.Services
 import de.axelcypher.asmr.server.currentUser
@@ -24,6 +27,7 @@ import kotlinx.coroutines.launch
 
 private const val MAX_PAGE_SIZE = 200
 private const val COVER_SIZE = 1280
+private const val MAX_SKIPS = 100
 
 fun Route.itemRoutes(services: Services) {
     get("/tags") { call.respond(services.items.tags(call.viewer(services))) }
@@ -58,6 +62,14 @@ fun Route.itemRoutes(services: Services) {
             call.respond(page.copy(items = page.items.withAmbient(services.ambientFolders.list())))
         }
 
+        // Aktuelle Marker für die Wiedergabe und für Downloads: ?ids=1,2,3
+        get("/skips") {
+            val ids = call.request.queryParameters["ids"].orEmpty().split(',').mapNotNull { it.trim().toLongOrNull() }.distinct()
+            // Mehr Platzhalter nimmt SQLite in einer Abfrage nicht unbegrenzt an.
+            val viewer = call.viewer(services)
+            call.respond(SkipsDto(ids.chunked(500).map { services.items.skips(viewer, it) }.fold(emptyMap()) { all, part -> all + part }))
+        }
+
         route("/{id}") {
             get {
                 val item = services.items.get(call.longParameter("id"), call.viewer(services)) ?: notFound()
@@ -69,14 +81,16 @@ fun Route.itemRoutes(services: Services) {
                 call.requireAdmin()
                 val request = call.receive<UpdateItemRequest>()
                 val id = call.longParameter("id")
-                services.items.record(id) ?: notFound()
+                val record = services.items.record(id) ?: notFound()
+                request.skips?.let { checkSkips(it, record.durationSeconds) }
                 // Zuerst verschieben: das kann scheitern, dann bleibt alles unverändert.
                 request.folder?.let { services.scanner.move(id, it) }
                 val title = request.title?.trim()?.ifEmpty { null }
-                val changes = listOf(title, request.creator, request.levels, request.levelChanges, request.description)
+                val changes = listOf(title, request.creator, request.levels, request.levelChanges, request.description, request.skips)
                 if (changes.any { it != null }) {
                     services.scanner.saveMetadata(id) {
                         services.items.updateMetadata(id, title, request.creator?.trim(), request.levels, request.description?.trim())
+                        request.skips?.let { services.items.setSkips(id, it) }
                         request.levelChanges?.let { services.items.changeLevels(id, it) }
                         if (request.levels != null || request.levelChanges != null) services.items.setRated(id, true)
                     }
@@ -131,6 +145,20 @@ fun Route.itemRoutes(services: Services) {
             }
         }
     }
+}
+
+private fun checkSkips(skips: List<SkipDto>, durationSeconds: Double?) {
+    fun invalid(message: String): Nothing = throw ApiException(HttpStatusCode.BadRequest, message)
+    if (skips.size > MAX_SKIPS) invalid("Höchstens $MAX_SKIPS übersprungene Teile je Track")
+    skips.forEach { (start, end) ->
+        if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start) {
+            invalid("Übersprungener Teil ungültig: $start bis $end Sekunden, das Ende muss nach dem Anfang liegen")
+        }
+        if (durationSeconds != null && start >= durationSeconds) {
+            invalid("Übersprungener Teil beginnt bei $start Sekunden, der Track ist nur $durationSeconds Sekunden lang")
+        }
+    }
+    if (playedParts(skips, durationSeconds).isEmpty()) invalid("Vom Track bliebe nichts übrig")
 }
 
 fun notFound(): Nothing = throw ApiException(HttpStatusCode.NotFound, "Nicht gefunden")

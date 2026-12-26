@@ -89,6 +89,9 @@ const formatDuration = (seconds) => {
   const ss = String(s % 60).padStart(2, '0');
   return hh > 0 ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
 };
+/** Länge ohne die übersprungenen Teile. */
+const playedSeconds = (item) => item.durationSeconds == null
+  ? null : item.durationSeconds - item.skips.reduce((sum, s) => sum + s.endSeconds - s.startSeconds, 0);
 const folderName = (path) => path.split('/').pop() || 'Bibliothek';
 
 // Icons wie in der App (Material Icons, Apache 2.0).
@@ -333,7 +336,7 @@ async function renderTracks(el) {
         h('td', {}, item.hasCover ? h('img', { class: 'thumb', src: `/api/items/${item.id}/cover?v=${trackState.coverVersion || 0}`, loading: 'lazy' }) : h('div', { class: 'thumb' })),
         h('td', {}, h('div', { class: 'title' }, item.title)),
         h('td', {}, item.creator || ''),
-        h('td', { class: 'muted' }, formatDuration(item.durationSeconds)),
+        h('td', { class: 'muted', title: item.skips.length ? `Datei: ${formatDuration(item.durationSeconds)}` : '' }, formatDuration(playedSeconds(item)), item.skips.length > 0 && ' ✂'),
         h('td', { class: 'muted small' }, item.folder || '–'),
         h('td', {}, Object.entries(item.levels).slice(0, 3).map(([t, l]) => h('span', { class: 'chip' }, `${t} ${l}`))),
         ))),
@@ -398,6 +401,8 @@ async function trackEditor(panel, id, onSaved, onClose) {
   const description = h('textarea', { placeholder: 'Was kommt in dem Track vor?' }, item.description || '');
   const levels = { ...item.levels };
   const matrix = levelMatrix(levels);
+  const audio = h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio` });
+  const skips = skipEditor(item, audio);
 
   const save = async () => {
     const patch = {};
@@ -407,6 +412,8 @@ async function trackEditor(panel, id, onSaved, onClose) {
     const cleaned = Object.fromEntries(Object.entries(levels).filter(([, l]) => l > 0));
     if (JSON.stringify(cleaned) !== JSON.stringify(item.levels)) patch.levels = cleaned;
     if (folder.value !== item.folder) patch.folder = folder.value;
+    const parts = skips.value();
+    if (JSON.stringify(parts) !== JSON.stringify(item.skips)) patch.skips = parts;
     if (Object.keys(patch).length) await api(`/items/${id}`, { method: 'PATCH', body: patch });
     for (const { c, box } of categoryBoxes) {
       if (box.checked !== memberIds.has(c.id)) await api(`/categories/${c.id}/items/${id}`, { method: box.checked ? 'PUT' : 'DELETE' });
@@ -445,7 +452,8 @@ async function trackEditor(panel, id, onSaved, onClose) {
     coverImage,
     h('label', { class: 'muted small' }, 'Eigenes Cover (liegt als Bild neben der Datei auf dem NAS)'),
     h('div', { class: 'row' }, cover, removeCover),
-    h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio` }),
+    audio,
+    skips.node,
     h('label', { class: 'muted small' }, 'Titel'), title,
     h('label', { class: 'muted small' }, 'ASMRtist'), creator,
     h('label', { class: 'muted small' }, 'Beschreibung'), description,
@@ -464,6 +472,151 @@ async function trackEditor(panel, id, onSaved, onClose) {
         },
       }, 'Löschen')),
   ));
+}
+
+/** 754.25 -> "12:34,3" */
+const formatTime = (seconds) => {
+  const tenths = Math.round(seconds * 10);
+  return `${formatDuration(Math.floor(tenths / 10))},${tenths % 10}`;
+};
+/** "1:02:03,5", "2:03" oder "123.5" -> Sekunden; NaN, wenn es keine Zeit ist. */
+const parseTime = (text) => {
+  const parts = text.trim().replace(',', '.').split(':');
+  if (parts.length > 3 || parts.some((p) => !/^\d+(\.\d*)?$/.test(p))) return NaN;
+  return parts.reduce((sum, p) => sum * 60 + Number(p), 0);
+};
+
+/** Marker für Teile, die der Player überspringt; die Datei selbst bleibt, wie sie ist. Gespeichert wird mit dem Track. */
+function skipEditor(item, audio) {
+  // endSeconds null: Anfang gesetzt, das Ende fehlt noch.
+  let skips = item.skips.map((s) => ({ ...s }));
+  const length = () => item.durationSeconds ?? (Number.isFinite(audio.duration) ? audio.duration : 0);
+  const now = () => Math.round(audio.currentTime * 10) / 10;
+  const complete = () => skips.filter((s) => s.endSeconds > s.startSeconds);
+
+  const head = h('div', { class: 'skip-head' });
+  const blocks = h('div');
+  const bar = h('div', { class: 'skip-bar', title: 'Klicken springt an diese Stelle' }, blocks, head);
+  const summary = h('span', { class: 'muted small' });
+  const list = h('div', { class: 'skip-list' });
+  const preview = h('input', { type: 'checkbox', checked: true });
+
+  bar.addEventListener('click', (e) => {
+    const box = bar.getBoundingClientRect();
+    audio.currentTime = Math.max(0, (e.clientX - box.left) / box.width) * length();
+    moveHead();
+  });
+  const moveHead = () => { head.style.left = `${length() ? Math.min(100, (audio.currentTime / length()) * 100) : 0}%`; };
+
+  // timeupdate kommt nur etwa viermal je Sekunde: solange etwas läuft, in jedem Bild nachsehen.
+  const follow = () => {
+    moveHead();
+    if (audio.paused || !preview.checked) return;
+    const inside = complete().find((s) => audio.currentTime >= s.startSeconds && audio.currentTime < s.endSeconds - 0.05);
+    if (!inside) return;
+    if (inside.endSeconds >= length() - 0.5) audio.pause();
+    else audio.currentTime = inside.endSeconds;
+  };
+  const loop = () => {
+    follow();
+    if (!audio.paused && audio.isConnected) requestAnimationFrame(loop);
+  };
+  audio.addEventListener('play', loop);
+  audio.addEventListener('timeupdate', follow);
+  audio.addEventListener('seeked', moveHead);
+  audio.addEventListener('loadedmetadata', () => draw());
+
+  const add = (startSeconds, endSeconds) => { skips.push({ startSeconds, endSeconds }); draw(); };
+  const timeField = (skip, key, label) => h('input', {
+    type: 'text', class: 'time', 'aria-label': label, placeholder: 'Ende …',
+    value: skip[key] == null ? '' : formatTime(skip[key]),
+    onchange: (e) => {
+      const seconds = parseTime(e.target.value);
+      if (Number.isNaN(seconds)) toast('Zeit bitte als 1:23,5 eingeben', true);
+      else skip[key] = seconds;
+      draw();
+    },
+  });
+  const here = (skip, key, title) => h('button', { class: 'plain', title, onclick: () => { skip[key] = now(); draw(); } }, 'hier');
+
+  function draw() {
+    skips.sort((a, b) => a.startSeconds - b.startSeconds);
+    const total = length();
+    const skipped = merged().reduce((sum, s) => sum + s.endSeconds - s.startSeconds, 0);
+    clear(blocks, total > 0 && complete().map((s) => h('div', {
+      class: 'skip-block',
+      style: { left: `${(s.startSeconds / total) * 100}%`, width: `${((Math.min(s.endSeconds, total) - s.startSeconds) / total) * 100}%` },
+    })));
+    summary.textContent = skipped > 0 ? `Gespielt werden ${formatDuration(Math.max(0, total - skipped))} von ${formatDuration(total)}` : 'Der ganze Track wird gespielt';
+    clear(list, skips.map((skip) => h('div', { class: `skip-row${skip.endSeconds != null && !(skip.endSeconds > skip.startSeconds) ? ' wrong' : ''}` },
+      timeField(skip, 'startSeconds', 'Anfang'), here(skip, 'startSeconds', 'Anfang auf die aktuelle Stelle setzen'),
+      h('span', { class: 'muted' }, 'bis'),
+      timeField(skip, 'endSeconds', 'Ende'), here(skip, 'endSeconds', 'Ende auf die aktuelle Stelle setzen'),
+      h('span', { class: 'grow' }),
+      h('button', {
+        class: 'plain', title: 'Drei Sekunden davor abspielen und den Übergang anhören', disabled: !(skip.endSeconds > skip.startSeconds),
+        onclick: () => {
+          preview.checked = true;
+          audio.currentTime = skip.startSeconds > 0 ? Math.max(0, skip.startSeconds - 3) : 0;
+          audio.play();
+        },
+      }, 'Prüfen'),
+      h('button', { class: 'plain', title: 'Diesen Teil wieder abspielen', 'aria-label': 'Entfernen', onclick: () => { skips = skips.filter((s) => s !== skip); draw(); } }, '✕'))));
+    moveHead();
+  }
+
+  /** Überlappende Teile zusammengelegt, damit die Summe stimmt. */
+  function merged() {
+    const result = [];
+    for (const s of complete()) {
+      const last = result[result.length - 1];
+      const end = length() ? Math.min(s.endSeconds, length()) : s.endSeconds;
+      if (last && s.startSeconds <= last.endSeconds) last.endSeconds = Math.max(last.endSeconds, end);
+      else if (end > s.startSeconds) result.push({ startSeconds: s.startSeconds, endSeconds: end });
+    }
+    return result;
+  }
+
+  const minimum = h('input', { type: 'text', class: 'number', value: '5', 'aria-label': 'Mindestlänge in Sekunden' });
+  const threshold = h('input', { type: 'text', class: 'number', value: '-45', 'aria-label': 'Schwelle in dB' });
+  const search = h('button', {
+    onclick: async () => {
+      search.disabled = true;
+      search.textContent = 'Sucht …';
+      const query = new URLSearchParams({ minSeconds: minimum.value.replace(',', '.'), thresholdDb: threshold.value.replace(',', '.') });
+      const found = await run(() => api(`/items/${item.id}/pauses?${query}`));
+      search.disabled = false;
+      search.textContent = 'Pausen suchen';
+      if (!found) return;
+      // Eine halbe Sekunde Stille je Seite bleibt stehen, sonst klingt der Übergang abgehackt.
+      const fresh = found
+        .map((p) => ({ startSeconds: p.startSeconds < 0.5 ? 0 : p.startSeconds + 0.5, endSeconds: p.endSeconds > length() - 0.5 ? p.endSeconds : p.endSeconds - 0.5 }))
+        .filter((p) => p.endSeconds > p.startSeconds && !complete().some((s) => p.startSeconds < s.endSeconds && s.startSeconds < p.endSeconds));
+      skips.push(...fresh);
+      draw();
+      toast(fresh.length ? `${fresh.length} ${fresh.length === 1 ? 'Pause' : 'Pausen'} eingetragen, noch nicht gespeichert` : 'Keine weiteren Pausen gefunden');
+    },
+  }, 'Pausen suchen');
+
+  draw();
+  return {
+    node: h('div', { class: 'skips' },
+      h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Beschneiden'), summary),
+      bar,
+      h('div', { class: 'row' },
+        h('button', { title: 'Vom Anfang bis zur aktuellen Stelle überspringen', onclick: () => add(0, now()) }, 'Anfang bis hier'),
+        h('button', { title: 'Neuer Teil ab der aktuellen Stelle; das Ende danach setzen', onclick: () => add(now(), null) }, 'Teil ab hier'),
+        h('button', { title: 'Ab der aktuellen Stelle bis zum Ende überspringen', onclick: () => add(now(), length()) }, 'Ab hier bis Ende')),
+      list,
+      h('label', { class: 'check small' }, preview, 'Beim Anhören schon überspringen'),
+      h('div', { class: 'row small' }, search, 'ab', minimum, 's, leiser als', threshold, 'dB')),
+    /** Teile fürs Speichern; wirft, solange einer unvollständig ist. */
+    value: () => {
+      if (skips.some((s) => s.endSeconds == null)) throw new Error('Bei einem Teil zum Überspringen fehlt das Ende');
+      if (skips.some((s) => !(s.endSeconds > s.startSeconds))) throw new Error('Bei einem Teil zum Überspringen liegt das Ende vor dem Anfang');
+      return skips.map(({ startSeconds, endSeconds }) => ({ startSeconds, endSeconds }));
+    },
+  };
 }
 
 /** Schieberegler 0..10 je Trigger (Katalog plus eigene); schreibt direkt in [levels]. */

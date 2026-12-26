@@ -1,5 +1,6 @@
 package de.axelcypher.asmr.server.library
 
+import de.axelcypher.asmr.api.SkipDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
@@ -17,6 +18,12 @@ class BusyException(message: String) : Exception(message)
 interface MediaExtractor {
     /** MP3 in Stereo (ASMR lebt vom Raumklang); null, wenn an der Stelle kein Ton ist. */
     suspend fun audioClip(file: Path, startSeconds: Double, durationSeconds: Double): ByteArray?
+
+    /**
+     * Pausen ab [minSeconds] Länge, in denen kein Kanal lauter als [thresholdDb] wird; reicht die letzte bis
+     * zum Schluss, ist ihr Ende [Double.MAX_VALUE]. Liest die ganze Datei; null, wenn sie keinen Ton hat.
+     */
+    suspend fun pauses(file: Path, minSeconds: Double, thresholdDb: Double): List<SkipDto>?
 
     /** Einzelbild als JPEG; null, wenn die Datei an der Stelle kein Bild hat. */
     suspend fun frame(file: Path, atSeconds: Double): ByteArray?
@@ -38,6 +45,16 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
         "-id3v2_version", "0", "-write_xing", "0", "-f", "mp3", "pipe:1",
     )
 
+    override suspend fun pauses(file: Path, minSeconds: Double, thresholdDb: Double): List<SkipDto>? {
+        val filter = "silencedetect=noise=${plain(thresholdDb)}dB:duration=${plain(minSeconds)}"
+        val output = execute(
+            "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), "-map", "0:a:0",
+            "-af", "$filter,ametadata=mode=print:file=-", "-f", "null", "-",
+            timeoutMessage = "Die Suche nach Pausen hat zu lange gedauert",
+        ) ?: return null
+        return parsePauses(output.decodeToString())
+    }
+
     override suspend fun frame(file: Path, atSeconds: Double) = run(
         "-ss", plain(atSeconds), "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
         "-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
@@ -50,7 +67,13 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
     /** Double.toString liefert für kleine Werte 1.0E-4, das ffmpeg nicht versteht. */
     private fun plain(seconds: Double) = seconds.toBigDecimal().toPlainString()
 
-    private suspend fun run(vararg arguments: String): ByteArray? {
+    /** Ausgabe eines Aufrufs, der etwas liefern muss: leer heißt, an der Stelle ist nichts. */
+    private suspend fun run(vararg arguments: String): ByteArray? = execute(*arguments)?.takeIf { it.isNotEmpty() }
+
+    private suspend fun execute(
+        vararg arguments: String,
+        timeoutMessage: String = "Der Ausschnitt hat zu lange gedauert, bitte kürzer wählen",
+    ): ByteArray? {
         // Abgebrochene Anfragen bemerkt der Server nicht: ohne Grenze stünden sie weiter vor allen anderen.
         var acquired = false
         try {
@@ -68,8 +91,8 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
         try {
             val command = listOf(executable, "-v", "error", "-nostdin", *arguments)
             val result = runInterruptible(Dispatchers.IO) { runMedia(command, TIMEOUT_SECONDS) }
-            if (result.timedOut) throw BusyException("Der Ausschnitt hat zu lange gedauert, bitte kürzer wählen")
-            return result.output?.takeIf { it.isNotEmpty() }
+            if (result.timedOut) throw BusyException(timeoutMessage)
+            return result.output
         } finally {
             slots.release()
         }
@@ -80,4 +103,20 @@ class FfmpegExtractor(private val executable: String = "ffmpeg") : MediaExtracto
         const val MAX_WAITING = 16
         const val MAX_WAIT_MS = 60_000L
     }
+}
+
+/** Liest `lavfi.silence_start=…` und `lavfi.silence_end=…`; der letzten Pause fehlt das Ende, wenn die Datei mit ihr aufhört. */
+internal fun parsePauses(output: String): List<SkipDto> {
+    val pauses = mutableListOf<SkipDto>()
+    var start: Double? = null
+    output.lineSequence().forEach { line ->
+        val value = line.substringAfter('=', "").trim().toDoubleOrNull() ?: return@forEach
+        if (line.startsWith("lavfi.silence_start=")) start = value.coerceAtLeast(0.0)
+        if (line.startsWith("lavfi.silence_end=")) {
+            start?.let { pauses += SkipDto(it, value) }
+            start = null
+        }
+    }
+    start?.let { pauses += SkipDto(it, Double.MAX_VALUE) }
+    return pauses
 }

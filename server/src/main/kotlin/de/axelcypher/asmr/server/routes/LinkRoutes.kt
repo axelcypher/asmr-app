@@ -57,6 +57,8 @@ import kotlin.io.path.fileSize
 /** Mehr als 20 Minuten Ton je Aufnahme nehmen Audio-Modelle nicht an. */
 const val MAX_CLIP_SECONDS = 1200.0
 private const val DEFAULT_CLIP_SECONDS = 180.0
+private const val DEFAULT_PAUSE_SECONDS = 5.0
+private const val DEFAULT_PAUSE_DB = -45.0
 private const val IDLE_TIMEOUT_MS = 60_000L
 
 /**
@@ -151,6 +153,22 @@ fun Route.agentMediaRoutes(services: Services) {
     get("/items/{id}/clip") {
         val clip = MediaLinkRequest(call.secondsParameter("start"), call.secondsParameter("duration"))
         call.respondClip(services, call.longParameter("id"), call.viewer(services), clip)
+    }
+
+    // Stille Stellen als Vorschlag zum Überspringen: ?minSeconds=5&thresholdDb=-45
+    get("/items/{id}/pauses") {
+        call.requireAdmin()
+        val id = call.longParameter("id")
+        val item = services.items.get(id, call.viewer(services)) ?: notFound()
+        val minSeconds = call.secondsParameter("minSeconds") ?: DEFAULT_PAUSE_SECONDS
+        val threshold = call.request.queryParameters["thresholdDb"]?.let { it.toDoubleOrNull() ?: Double.NaN } ?: DEFAULT_PAUSE_DB
+        if (minSeconds !in 0.5..3600.0 || threshold !in -90.0..-10.0) {
+            throw ApiException(HttpStatusCode.BadRequest, "Erlaubt sind minSeconds von 0.5 bis 3600 und thresholdDb von -90 bis -10")
+        }
+        val files = services.items.files(id, call.viewer(services)) ?: notFound()
+        val pauses = services.extractor.pauses(services.storedFile(files.audioPath).toPath(), minSeconds, threshold)
+            ?: throw ApiException(HttpStatusCode.UnprocessableEntity, "Der Track hat keine lesbare Tonspur")
+        call.respond(pauses.map { it.copy(endSeconds = minOf(it.endSeconds, item.durationSeconds ?: it.endSeconds)) }.filter { it.endSeconds > it.startSeconds })
     }
 
     // Einzelbild eines Videos: ?at=Sekunden

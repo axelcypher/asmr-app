@@ -38,6 +38,12 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   Die App ändert nur diese Datei, nie den Dateinamen; der Scan liest sie, auch nach Datenbankverlust.
 - **Bewertungsmatrix:** pro Track Stärke 0–10 je Trigger (Kisses, Talking, Licking, Scratching …);
   angezeigt werden nur Trigger über 0. Erkannte Trigger starten bei 5.
+- **Beschneiden:** Admins markieren in der Weboberfläche (Track → Beschneiden) oder per MCP Teile, die der Player
+  überspringt, z.B. Intros oder lange Pausen. Die Datei bleibt unverändert, die Marker gelten für alle, stehen auch in der
+  Metadaten-Datei und lassen sich jederzeit ändern. „Pausen suchen“ schlägt stille Stellen vor. In der App ist der Track
+  dann entsprechend kürzer, auch als Spur 2/3 und heruntergeladen; Downloads bekommen neue Marker, sobald die App den
+  Server erreicht. App-Versionen ohne diese Funktion spielen weiter alles. Bei MP3 mit variabler Bitrate kann ein
+  Schnitt leicht daneben liegen. API: `PATCH /api/items/{id}` mit `skips`, `GET /api/items/{id}/pauses`.
 - **Zugriff:** Admins schränken Ordner (samt Unterordnern) auf SSO-Gruppen und/oder einzelne
   Benutzer ein. Gesperrte Inhalte sind für andere unsichtbar, Admins sehen alles.
 - **Kuratierte Playlists:** Admins machen Konten zu Kuratoren (Weboberfläche → Benutzer). Neue Playlists
@@ -108,6 +114,7 @@ was die Weboberfläche kann, und rufen dafür dieselbe API mit denselben Rechten
   auch in Teilen. Vorhandene Dateien werden nie überschrieben.
 - **Bilder:** `set_item_cover`, `set_creator_avatar` und `set_category_image` nehmen eine öffentliche
   Bildadresse, Base64 oder eine Datei aus dem Chat, `set_item_cover` auch ein Einzelbild des Videos.
+- **Beschneiden:** `set_item_skips` setzt die Teile, die der Player überspringt, `find_pauses` findet stille Stellen.
 - **Klassifizieren:** `set_triggers` für mehrere Tracks auf einmal, Beschreibung des Inhalts (steht auch in
   der Metadaten-Datei), Filter `untagged` für Tracks ohne Trigger und `unrated` für alles, was noch niemand bewertet hat
   (jede Änderung der Trigger in App, Weboberfläche oder per Tool gilt als Bewertung).

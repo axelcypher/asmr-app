@@ -5,6 +5,9 @@ import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.api.HomeDto
 import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.LinkDto
+import de.axelcypher.asmr.api.SkipDto
+import de.axelcypher.asmr.api.SkipsDto
+import de.axelcypher.asmr.api.playedSeconds
 import de.axelcypher.asmr.server.db.AmbientFolderStore
 import de.axelcypher.asmr.server.db.CategoryStore
 import de.axelcypher.asmr.server.db.CreatorStore
@@ -90,6 +93,9 @@ private object FakeExtractor : MediaExtractor {
         if (file.toString().endsWith(".mp4")) PNG else null
 
     override suspend fun webpToPng(file: Path): ByteArray? = null
+
+    override suspend fun pauses(file: Path, minSeconds: Double, thresholdDb: Double) =
+        listOf(SkipDto(10.0, 10.0 + minSeconds), SkipDto(115.0, Double.MAX_VALUE))
 }
 
 /** MCP-Endpunkt, Uploads, Links und Ausschnitte für Agenten. */
@@ -218,7 +224,7 @@ class AgentApiTest {
             if (name.startsWith("delete_") || name.startsWith("remove_")) {
                 assertTrue(annotations["destructiveHint"]!!.jsonPrimitive.boolean, name)
             }
-            assertEquals(name.startsWith("get_") || name.startsWith("list_"),
+            assertEquals(name.startsWith("get_") || name.startsWith("list_") || name.startsWith("find_"),
                 annotations["readOnlyHint"]!!.jsonPrimitive.boolean && !name.startsWith("listen") && !name.startsWith("view") && name != "create_media_link", name)
         }
     }
@@ -309,6 +315,68 @@ class AgentApiTest {
         items.delete(id)
         api.scanner.scan()
         assertEquals("Flüstern", api.item(items.idByAudioPath("a.mp3")!!).description)
+    }
+
+    @Test
+    fun `teile ueberspringen, ohne die datei zu aendern`() = api { api ->
+        val id = api.scanned("a.mp3") // 120 s
+        val other = api.scanned("b.mp3")
+        fun set(vararg skips: Pair<Number, Number>) =
+            """{"itemId":$id,"skips":[${skips.joinToString { (a, b) -> """{"startSeconds":$a,"endSeconds":$b}""" }}]}"""
+
+        // Sortiert, zusammengelegt und auf das Ende begrenzt.
+        api.call("set_item_skips", set(100 to 500, 0.2 to 12.5, 12 to 20))
+        val skips = listOf(SkipDto(0.0, 20.0), SkipDto(100.0, 120.0))
+        assertEquals(skips, api.item(id).skips)
+        assertEquals(120.0, api.item(id).durationSeconds)
+        assertEquals(80.0, api.item(id).playedSeconds)
+        assertEquals("x", media.resolve("a.mp3").readText())
+        assertTrue("\"total\":1" in api.call("list_items", """{"maxDuration":80}"""))
+
+        // Andere Änderungen lassen die Marker stehen.
+        api.call("update_item", """{"itemId":$id,"title":"Neu"}""")
+        assertEquals(skips, api.item(id).skips)
+
+        listOf(set(5 to 5), set(130 to 140), set(-1 to 5), set(0 to 120), set(*Array(101) { it to it + 1 })).forEach {
+            api.fails("set_item_skips", it)
+        }
+        assertTrue("startSeconds" in api.fails("set_item_skips", """{"itemId":$id,"skips":[{"startSeconds":1}]}"""))
+        assertEquals(skips, api.item(id).skips)
+
+        val guest = users.createSession(users.create("gast", "zehn-zeichen-lang", isAdmin = false).id)
+        assertEquals("Nur für Admins", api.fails("set_item_skips", set(), guest))
+        assertEquals("Nur für Admins", api.fails("find_pauses", """{"itemId":$id}""", guest))
+        // Der Player fragt vor dem Abspielen; Unbekanntes und Gesperrtes fehlt.
+        val answer = api.http.get("/api/items/skips?ids=$id,$other,999,x") { bearerAuth(guest) }.bodyAsText()
+        assertEquals(mapOf(id to skips, other to emptyList()), ApiJson.decodeFromString<SkipsDto>(answer).skips)
+        FolderAccessStore(db).set(de.axelcypher.asmr.api.FolderAccessDto("Geheim", listOf("vip")))
+        val secret = api.scanned("Geheim/c.mp3")
+        val hidden = api.http.get("/api/items/skips?ids=$secret") { bearerAuth(guest) }.bodyAsText()
+        assertEquals(emptyMap(), ApiJson.decodeFromString<SkipsDto>(hidden).skips)
+
+        // Die Metadaten-Datei trägt sie über einen Datenbankverlust, und Änderungen daran kommen an.
+        items.delete(id)
+        api.scanner.scan()
+        val again = items.idByAudioPath("a.mp3")!!
+        assertEquals(skips, api.item(again).skips)
+        assertEquals(0, api.scanner.scan().updated)
+        val sidecar = Sidecars.pathFor(media.resolve("a.mp3"))
+        sidecar.writeText("""{"title":"Neu","skips":[{"startSeconds":1,"endSeconds":2}]}""")
+        api.scanner.scan()
+        assertEquals(listOf(SkipDto(1.0, 2.0)), api.item(again).skips)
+        api.call("set_item_skips", """{"itemId":$again,"skips":[]}""")
+        assertEquals(emptyList(), api.item(again).skips)
+        assertFalse("skips" in sidecar.readText())
+    }
+
+    @Test
+    fun `pausen vorschlagen`() = api { api ->
+        val id = api.scanned("a.mp3")
+        val found = ApiJson.decodeFromString<List<SkipDto>>(api.call("find_pauses", """{"itemId":$id,"minSeconds":7}"""))
+        assertEquals(listOf(SkipDto(10.0, 17.0), SkipDto(115.0, 120.0)), found)
+        assertTrue("minSeconds" in api.fails("find_pauses", """{"itemId":$id,"minSeconds":0}"""))
+        assertTrue("thresholdDb" in api.fails("find_pauses", """{"itemId":$id,"thresholdDb":5}"""))
+        assertEquals(emptyList(), api.item(id).skips)
     }
 
     @Test
@@ -766,6 +834,15 @@ class AgentApiTest {
                 val huge = """{"itemId":$id,"imageBase64":"${Base64.getEncoder().encodeToString(webp.readBytes())}"}"""
                 assertTrue("Megapixel" in api.fails("set_item_cover", huge))
             }
+            assertEquals("[]", api.call("find_pauses", """{"itemId":$id,"minSeconds":1}"""))
+            val quiet = root.resolve("pause.m4a")
+            assertTrue(ffmpeg("-f", "lavfi", "-i", "sine=duration=9,volume='if(between(t,2,4)+gt(t,7),0,1)':eval=frame", quiet.toString()))
+            val pauses = FfmpegExtractor().pauses(quiet, 1.0, -45.0)!!
+            assertEquals(listOf(2.0, 4.0, 7.0), listOf(pauses[0].startSeconds, pauses[0].endSeconds, pauses[1].startSeconds).map { Math.round(it).toDouble() })
+            assertTrue(pauses[1].endSeconds > 8.9)
+            val silentFilm = root.resolve("stumm.mp4")
+            assertTrue(ffmpeg("-f", "lavfi", "-i", "testsrc=duration=1:size=320x240", silentFilm.toString()))
+            assertNull(FfmpegExtractor().pauses(silentFilm, 1.0, -45.0))
             val fake = Base64.getEncoder().encodeToString("kein Ton".toByteArray())
             assertTrue("Keine lesbare" in api.fails("upload_clip", """{"fileName":"x.mp3","dataBase64":"$fake"}"""))
         }

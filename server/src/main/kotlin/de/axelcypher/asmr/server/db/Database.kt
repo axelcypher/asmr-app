@@ -213,6 +213,10 @@ class Database private constructor(private val connection: Connection) {
                 user_ids TEXT NOT NULL DEFAULT '[]'
             )
             """,
+            """
+            ALTER TABLE items ADD COLUMN skips TEXT NOT NULL DEFAULT '[]';
+            ALTER TABLE items ADD COLUMN skipped_seconds REAL NOT NULL DEFAULT 0
+            """,
         )
     }
 }

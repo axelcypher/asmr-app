@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.playedSeconds
 import de.axelcypher.asmr.playback.trackNumber
 import de.axelcypher.asmr.ui.AppIcons
 import de.axelcypher.asmr.ui.formatDuration
@@ -132,7 +133,7 @@ private fun SoundRow(item: ItemDto, coverUrl: String?, track: Int?, onClick: () 
         Cover(coverUrl, AppIcons.Music, Modifier.size(48.dp), RoundedCornerShape(8.dp))
         Column(Modifier.weight(1f).padding(start = 16.dp)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val details = listOfNotNull(item.creator, item.durationSeconds?.let(::formatDuration))
+            val details = listOfNotNull(item.creator, item.playedSeconds?.let(::formatDuration))
             if (details.isNotEmpty()) {
                 Text(
                     details.joinToString(" · "),

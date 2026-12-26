@@ -1,5 +1,6 @@
 package de.axelcypher.asmr.server.mcp
 
+import de.axelcypher.asmr.api.SkipDto
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -90,6 +91,14 @@ class Arguments(private val values: JsonObject) {
         }
     }
 
+    fun skips(name: String): List<SkipDto>? = list(name, "eine Liste von Objekten mit startSeconds und endSeconds") { element ->
+        val skip = element as? JsonObject ?: return@list null
+        SkipDto(
+            (skip["startSeconds"] as? JsonPrimitive)?.doubleOrNull ?: return@list null,
+            (skip["endSeconds"] as? JsonPrimitive)?.doubleOrNull ?: return@list null,
+        )
+    }
+
     fun requireString(name: String) = string(name)!!
     fun requireLong(name: String) = long(name)!!
     fun requireBoolean(name: String) = boolean(name)!!
@@ -122,6 +131,17 @@ fun levelMap(name: String, description: String, required: Boolean = false) = par
         put("type", "integer")
         put("minimum", 0)
         put("maximum", 10)
+    }
+}
+
+fun skipList(name: String, description: String, required: Boolean = false) = param(name, "array", description, required) {
+    putJsonObject("items") {
+        put("type", "object")
+        putJsonObject("properties") {
+            listOf("startSeconds", "endSeconds").forEach { putJsonObject(it) { put("type", "number"); put("minimum", 0) } }
+        }
+        putJsonArray("required") { add("startSeconds"); add("endSeconds") }
+        put("additionalProperties", false)
     }
 }
 
