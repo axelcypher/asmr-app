@@ -43,6 +43,7 @@ class DetailCallbacks(
     val onRenamePlaylist: (PlaylistDto) -> Unit,
     val onToggleShare: (PlaylistDto) -> Unit,
     val onDeletePlaylist: (PlaylistDto) -> Unit,
+    val onPlaylistAccess: (PlaylistDto) -> Unit,
 )
 
 fun Detail.title(state: LibraryUiState): String = when (this) {
@@ -125,12 +126,19 @@ private fun DetailHeader(detail: Detail, state: LibraryUiState, context: CardCon
             }
 
             is Detail.Playlist -> state.detailPlaylist?.let { playlist ->
-                Text(
-                    if (playlist.isMine) (if (playlist.shared) "Geteilt mit allen" else "Privat") else "von ${playlist.ownerName}",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (playlist.isCurated) CuratedBadge()
+                    Text(playlist.status(sharedLabel = "Geteilt mit allen"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val setsAccess = context.isAdmin && playlist.shared
+                if (setsAccess && !playlist.isMine) {
+                    OutlinedButton(onClick = { callbacks.onPlaylistAccess(playlist) }) { Text("Zugriff festlegen") }
+                }
                 if (playlist.isMine) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (setsAccess) {
+                            OutlinedButton(onClick = { callbacks.onPlaylistAccess(playlist) }) { Text("Zugriff festlegen") }
+                        }
                         OutlinedButton(onClick = { callbacks.onToggleShare(playlist) }) {
                             Text(if (playlist.shared) "Nicht mehr teilen" else "Teilen")
                         }

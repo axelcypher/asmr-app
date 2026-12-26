@@ -101,11 +101,12 @@ fun Route.libraryRoutes(services: Services) {
     route("/admin/access") {
         get {
             call.requireAdmin()
+            val privatePlaylists = services.playlists.privateCounts()
             call.respond(
                 AccessOverviewDto(
                     rules = services.folderAccess.rules(),
                     groups = services.users.knownGroups(),
-                    users = services.users.list().map { it.toDto() },
+                    users = services.users.list().map { it.toDto(privatePlaylists[it.id] ?: 0) },
                     ssoEnabled = services.sso != null,
                 ),
             )

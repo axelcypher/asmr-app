@@ -355,6 +355,19 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
         httpClient.delete("${base()}/api/playlists/$id")
     }
 
+    /** null hebt die Einschränkung auf. */
+    suspend fun setPlaylistAccess(id: Long, access: de.axelcypher.asmr.api.PlaylistAccessDto?) {
+        val url = "${base()}/api/playlists/$id/access"
+        if (access == null) {
+            httpClient.delete(url)
+        } else {
+            httpClient.put(url) {
+                contentType(ContentType.Application.Json)
+                setBody(access)
+            }
+        }
+    }
+
     suspend fun setPlaylistItem(playlistId: Long, itemId: Long, member: Boolean) {
         val url = "${base()}/api/playlists/$playlistId/items/$itemId"
         if (member) httpClient.put(url) else httpClient.delete(url)

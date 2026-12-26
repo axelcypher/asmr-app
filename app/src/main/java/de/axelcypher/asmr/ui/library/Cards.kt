@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -156,15 +157,25 @@ private fun ItemMenuEntries(item: ItemDto, context: CardContext, download: Offli
 }
 
 @Composable
-fun Badge(text: String, modifier: Modifier = Modifier) {
+fun Badge(
+    text: String,
+    modifier: Modifier = Modifier,
+    background: Color = MaterialTheme.colorScheme.background.copy(alpha = 0.75f),
+    color: Color = MaterialTheme.colorScheme.onSurface,
+) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurface,
+        color = color,
         modifier = modifier
             .padding(6.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.75f))
+            .background(background)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
+
+/** Kennzeichnet Playlists eines Kurators zwischen den eigenen. */
+@Composable
+fun CuratedBadge(modifier: Modifier = Modifier) =
+    Badge("Kuratiert", modifier, background = MaterialTheme.colorScheme.primary, color = MaterialTheme.colorScheme.onPrimary)
