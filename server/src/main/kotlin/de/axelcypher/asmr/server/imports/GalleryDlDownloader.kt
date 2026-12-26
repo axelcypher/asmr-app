@@ -69,7 +69,6 @@ class GalleryDlDownloader(
             stdin = config(provider, session, dir).toString(),
             // Hierhin schreibt gallery-dl die Antworten der Seite (ohne Kopfzeilen), siehe PostInventory.
             workDir = pages,
-            timeoutMinutes = POST_MINUTES,
         )
         val reason = if (result.exitCode != 0) errorLine(result.output, session) else null
         if (reason != null && "401 Unauthorized" in reason && session != null) {
@@ -107,7 +106,9 @@ class GalleryDlDownloader(
         }
         val players = players(meta)
         val embeds = listOfNotNull(embedUrl(meta, only = clips.isEmpty() && failed == 0)) + players.filter { EMBED_SITE.containsMatchIn(it) }
-        var embedError = if (players.all { EMBED_SITE.containsMatchIn(it) }) null else "Der Beitrag enthält einen Player, den der Server nicht kennt"
+        val unknownPlayer = players.any { !EMBED_SITE.containsMatchIn(it) }
+        val foreignLink = meta["embed"]["url"].text()?.takeIf { embeds.isEmpty() }
+        var embedError: String? = null
         embeds.distinct().forEachIndexed { index, embed ->
             val dirForEmbed = targetDir.resolve("embed-$index").createDirectories()
             try {
@@ -128,10 +129,11 @@ class GalleryDlDownloader(
                 when {
                     locked > 0 -> accessMessage(provider)
                     embedError != null && failed == 0 -> embedError
-                    reason != null -> httpMessage(provider, reason) ?: reason
+                    reason != null && !reason.startsWith(FAILED_PREFIX) -> httpMessage(provider, reason) ?: reason
                     failed > 0 -> "Die Clips des Beitrags ließen sich nicht laden"
                     found.unreadable > 0 -> "Die Dateien des Beitrags sind defekt oder in einem unbekannten Format"
                     found.silent > 0 -> "Der Beitrag enthält nur Videos ohne Ton"
+                    unknownPlayer -> "Der Beitrag enthält nur einen Player, den der Server nicht kennt"
                     inventory.hasArchive -> "Der Beitrag enthält nur ein Archiv (z.B. ZIP), das der Server nicht entpackt"
                     else -> "Der Beitrag enthält weder Audio noch Video"
                 },
@@ -148,6 +150,8 @@ class GalleryDlDownloader(
                 ?.plus(if (expired) ": die Anmeldung ist abgelaufen" else ": für dein Konto nicht freigeschaltet"),
             count(failed, "1 Clip ließ sich nicht laden", "$failed Clips ließen sich nicht laden")?.plus(", bitte noch einmal importieren"),
             "Ein eingebettetes Video ließ sich nicht laden".takeIf { embedError != null },
+            "Der Beitrag enthält einen Player, den der Server nicht kennt".takeIf { unknownPlayer },
+            foreignLink?.let { "Der Beitrag verlinkt noch auf ${it.substringBefore('?').take(200)}" },
             count(found.unreadable, "1 Datei ist", "${found.unreadable} Dateien sind")?.plus(" defekt oder in einem unbekannten Format"),
             count(found.silent, "1 Datei ohne Ton ausgelassen", "${found.silent} Dateien ohne Ton ausgelassen"),
             "Ein Archiv (z.B. ZIP) im Beitrag entpackt der Server nicht".takeIf { inventory.hasArchive },
@@ -415,10 +419,9 @@ class GalleryDlDownloader(
 
     internal companion object {
         private const val POST_FILE = "post.json"
+        private const val FAILED_PREFIX = "Failed to download"
         private const val SOURCE_URL = "source_url"
 
-        /** Mehrere stundenlange Clips brauchen ihre Zeit; hängende Verbindungen beendet gallery-dl selbst. */
-        private const val POST_MINUTES = 180L
         private const val PROBE_SECONDS = 60L
         private const val CONVERT_SECONDS = 1800L
         private const val IMPORT_FORMATS = "$MEDIA_FORMATS,avi,asf,flv,aiff"
@@ -437,7 +440,7 @@ class GalleryDlDownloader(
         private val MEDIA_TAG = Regex("<(?:video|audio)\\b[^>]*?\\ssrc=\"([^\"]+)")
         private val PLAYER_TAG = Regex("<iframe\\b[^>]*?\\ssrc=\"([^\"]+)")
         private val UNKNOWN_BLOCK = Regex("\\[tiptap]\\[warning] Unsupported content type '([\\w-]+)'")
-        private val FAILED_FILE = Regex("Failed to download (\\S+)")
+        private val FAILED_FILE = Regex("$FAILED_PREFIX (\\S+)")
         private val VIMEO = Regex("^https://(?:www\\.)?vimeo\\.com/(\\d+)(?:/([\\da-f]+))?")
         private val EMBED_SITE = Regex("^https://(?:[\\w-]+\\.)*(?:youtube\\.com|youtu\\.be|vimeo\\.com|soundcloud\\.com|bandcamp\\.com|dailymotion\\.com|streamable\\.com|vids\\.io)/")
         private val MACHINE_NAME = Regex("[0-9a-fA-F-]{16,}|\\d*")
@@ -447,9 +450,11 @@ class GalleryDlDownloader(
 
         /** Letzte Fehlerzeile ohne Zugangsdaten: signierte Adressen und die Sitzung gehören nicht in Datenbank und Log. */
         internal fun errorLine(output: String, session: String?): String {
-            val errors = output.lines().filter { "[error]" in it }.map { it.substringAfter("[error]").trim() }
+            // Warum eine einzelne Datei scheitert, meldet gallery-dl nur als Warnung.
+            val errors = output.lines().filter { "[error]" in it || "[downloader." in it && "][warning]" in it }
+                .map { it.substringAfter("[error]").substringAfter("][warning]").trim() }
             // "Failed to download 001.mp4" steht zuletzt, der Grund davor.
-            val line = (errors.lastOrNull { !it.startsWith("Failed to download") } ?: errors.lastOrNull())
+            val line = (errors.lastOrNull { !it.startsWith(FAILED_PREFIX) } ?: errors.lastOrNull())
                 // Übrig bleibt etwa ein Absturz; die Zeilen mit Pfaden sind bloß geladene Dateien.
                 ?: output.lines().map { it.trim() }
                     .lastOrNull { it.isNotEmpty() && !it.startsWith("/") && !it.startsWith("#") && "][info]" !in it && "][debug]" !in it }

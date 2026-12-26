@@ -232,9 +232,13 @@ class SourcesTest {
         val vague = fake((listOf(post) + part + "echo '[patreon][info] Writing x'; exit 4").joinToString("\n")).download("https://www.patreon.com/posts/5", work())
         assertEquals("Vielleicht unvollständig: Ein Teil des Beitrags war nicht abrufbar", vague.note)
 
+        val linked = json("post.json", """{"id":5,"title":"Rain","embed":{"url":"https://drive.example/x?key=1"}}""")
+        val note = fake((listOf(linked) + part).joinToString("\n")).download("https://www.patreon.com/posts/5", work()).note
+        assertEquals("Der Beitrag verlinkt noch auf https://drive.example/x", note)
+
         // Der Link auf einen Shop ist kein Ersatz für die gescheiterte Datei.
         val shop = json("post.json", """{"id":5,"title":"Rain","embed":{"url":"https://shop.example/x"}}""")
-        assertTrue("404" in failure("https://www.patreon.com/posts/5", "$shop\necho \"[downloader.http][error] '404 Not Found' for 'https://x'\"; echo '[download][error] Failed to download 001.mp4'; exit 4"))
+        assertTrue("404" in failure("https://www.patreon.com/posts/5", "$shop\necho \"[downloader.http][warning] '404 Not Found' for 'https://x'\"; echo '[download][error] Failed to download 001.mp4'; exit 4"))
     }
 
     @Test
