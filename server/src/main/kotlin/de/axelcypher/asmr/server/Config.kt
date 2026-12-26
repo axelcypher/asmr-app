@@ -16,6 +16,11 @@ data class Config(
     /** Wie oft der Medienordner nach neuen Dateien durchsucht wird. */
     val scanIntervalMinutes: Int,
     val oidc: OidcConfig?,
+    /** Schlüssel für Agenten (MCP und API); null schaltet den Zugang ab. */
+    val agentKey: String? = null,
+    /** Konto, als das der Schlüssel handelt; fehlt es, wird es als Admin ohne Passwort angelegt. */
+    val agentUser: String = "agent",
+    val maxUploadBytes: Long = DEFAULT_MAX_UPLOAD_BYTES,
 ) {
     companion object {
         fun fromEnv(rawEnv: Map<String, String> = System.getenv()): Config {
@@ -47,10 +52,17 @@ data class Config(
                 ytDlp = value("ASMR_YTDLP") ?: "yt-dlp",
                 scanIntervalMinutes = value("ASMR_SCAN_INTERVAL_MINUTES")?.toInt() ?: 30,
                 oidc = oidc,
+                agentKey = value("ASMR_AGENT_API_KEY")?.trim()?.also {
+                    require(it.length >= 32) { "ASMR_AGENT_API_KEY braucht mindestens 32 Zeichen" }
+                },
+                agentUser = value("ASMR_AGENT_USER")?.trim() ?: "agent",
+                maxUploadBytes = value("ASMR_MAX_UPLOAD_MB")?.toLong()?.times(1024 * 1024) ?: DEFAULT_MAX_UPLOAD_BYTES,
             )
         }
     }
 }
+
+const val DEFAULT_MAX_UPLOAD_BYTES = 2048L * 1024 * 1024
 
 data class OidcConfig(
     val providerName: String,

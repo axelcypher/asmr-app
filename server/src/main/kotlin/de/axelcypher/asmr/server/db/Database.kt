@@ -54,12 +54,17 @@ class Database private constructor(private val connection: Connection) {
             val version = connection.createStatement().use { st ->
                 st.executeQuery("PRAGMA user_version").use { it.next(); it.getInt(1) }
             }
+            // Je Migration eine Transaktion: ein Abbruch mittendrin würde sonst jeden weiteren Start verhindern.
+            connection.autoCommit = false
             MIGRATIONS.drop(version).forEachIndexed { index, sql ->
                 connection.createStatement().use { st ->
                     sql.split(";").map(String::trim).filter(String::isNotEmpty).forEach(st::execute)
                     st.execute("PRAGMA user_version = ${version + index + 1}")
                 }
+                connection.commit()
             }
+            connection.commit()
+            connection.autoCommit = true
         }
 
         /** Nur anhängen, nie bestehende Einträge ändern. */
@@ -185,6 +190,11 @@ class Database private constructor(private val connection: Connection) {
             seedTriggerCatalog(),
             "ALTER TABLE categories ADD COLUMN is_ambient INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE categories ADD COLUMN image TEXT",
+            // Eine andere Stärke als die der Erkennung (5) kann bisher nur von Hand kommen.
+            """
+            ALTER TABLE items ADD COLUMN is_rated INTEGER NOT NULL DEFAULT 0;
+            UPDATE items SET is_rated = 1 WHERE id IN (SELECT item_id FROM item_tags WHERE level <> 5)
+            """,
         )
     }
 }

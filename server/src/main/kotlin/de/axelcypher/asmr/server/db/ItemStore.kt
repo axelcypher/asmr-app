@@ -4,6 +4,7 @@ import de.axelcypher.asmr.api.ItemDto
 import de.axelcypher.asmr.api.ItemPage
 import de.axelcypher.asmr.api.ItemSort
 import de.axelcypher.asmr.api.TagDto
+import de.axelcypher.asmr.server.library.isVideo
 import java.sql.Connection
 import java.sql.ResultSet
 
@@ -21,6 +22,8 @@ data class NewItem(
     /** Bewertungsmatrix Trigger -> Stärke. */
     val levels: Map<String, Int>,
     val ambient: Boolean = false,
+    /** Die Trigger stammen von einem Menschen oder Agenten, nicht nur aus der Erkennung. */
+    val rated: Boolean = false,
 )
 
 data class ItemFiles(val audioPath: String, val coverPath: String?)
@@ -35,6 +38,8 @@ data class ItemRecord(
     val levels: Map<String, Int>,
     val sourceUrl: String?,
     val ambient: Boolean = false,
+    val description: String? = null,
+    val rated: Boolean = false,
 )
 
 /**
@@ -57,6 +62,10 @@ data class ItemQuery(
     /** Länge in Sekunden (jeweils inklusive). */
     val minDuration: Double? = null,
     val maxDuration: Double? = null,
+    /** Nur Tracks ohne einen einzigen Trigger. */
+    val untaggedOnly: Boolean = false,
+    /** Nur Tracks, deren Trigger noch niemand bestätigt oder geändert hat. */
+    val unratedOnly: Boolean = false,
     val sort: ItemSort = ItemSort.TITLE,
     val page: Int = 0,
     val pageSize: Int = 60,
@@ -70,10 +79,10 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
     suspend fun add(item: NewItem): Long = db.tx {
         val id = insert(
             """INSERT INTO items (title, creator, duration_seconds, audio_path, cover_path, description,
-                                  source_url, source_key, added_at, is_ambient)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  source_url, source_key, added_at, is_ambient, is_rated)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             item.title, item.creator, item.durationSeconds, item.audioPath, item.coverPath, item.description,
-            item.sourceUrl, item.sourceKey, now(), item.ambient,
+            item.sourceUrl, item.sourceKey, now(), item.ambient, item.rated,
         )
         setLevels(id, item.levels)
         id
@@ -91,10 +100,6 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
     suspend fun idBySourceKey(sourceKey: String): Long? =
         db.tx { queryOne("SELECT id FROM items WHERE source_key = ?", sourceKey) { it.getLong(1) } }
 
-    suspend fun records(): List<ItemRecord> = db.tx {
-        query("SELECT * FROM items") { it.toRecord() }.map { it.copy(levels = levelsOf(it.id)) }
-    }
-
     suspend fun record(id: Long): ItemRecord? = db.tx {
         queryOne("SELECT * FROM items WHERE id = ?", id) { it.toRecord() }?.let { it.copy(levels = levelsOf(it.id)) }
     }
@@ -104,8 +109,9 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         val where = mutableListOf("i.id = ?")
         val args = mutableListOf<Any?>(id)
         hiddenClause(viewer, where, args)
-        queryOne("$SELECT_ITEM WHERE ${where.joinToString(" AND ")}", viewer.userId, *args.toTypedArray()) { it.toItem() }
-            ?.withTags(this)
+        queryOne("$SELECT_ITEM WHERE ${where.joinToString(" AND ")}", viewer.userId, *args.toTypedArray()) {
+            it.toItem().copy(description = it.getString("description"))
+        }?.withTags(this)
     }
 
     /** Dateien eines Items, sofern der [viewer] es sehen darf. */
@@ -131,6 +137,8 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             where += "EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.tag = ?)"
             args += it
         }
+        if (q.untaggedOnly) where += "NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id)"
+        if (q.unratedOnly) where += "i.is_rated = 0"
         if (q.favoritesOnly) where += "f.item_id IS NOT NULL"
         q.category?.let { anyOf(where, args, it.itemIds, it.folders, extra = null) }
         q.ambientFolders?.let { anyOf(where, args, emptySet(), it, extra = "i.is_ambient = 1") }
@@ -175,10 +183,37 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         }.map { it.withTags(this) }
     }
 
-    suspend fun updateMetadata(id: Long, title: String?, creator: String?, levels: Map<String, Int>?) = db.tx {
+    suspend fun updateMetadata(
+        id: Long,
+        title: String?,
+        creator: String?,
+        levels: Map<String, Int>?,
+        description: String? = null,
+    ) = db.tx {
         title?.let { update("UPDATE items SET title = ? WHERE id = ?", it, id) }
         creator?.let { update("UPDATE items SET creator = ? WHERE id = ?", it.ifBlank { null }, id) }
+        description?.let { update("UPDATE items SET description = ? WHERE id = ?", it.ifBlank { null }, id) }
         levels?.let { setLevels(id, it) }
+    }
+
+    /** Ändert einzelne Trigger in einem Schritt, damit gleichzeitige Änderungen sich nicht überschreiben. */
+    suspend fun changeLevels(id: Long, changes: Map<String, Int>) = db.tx {
+        val names = changes.keys.map { it.trim().lowercase() }.toSet()
+        setLevels(id, levelsOf(id).filterKeys { it.lowercase() !in names } + changes)
+    }
+
+    suspend fun setSourceKey(id: Long, sourceKey: String) =
+        db.tx { update("UPDATE items SET source_key = ? WHERE id = ?", sourceKey, id) }
+
+    suspend fun setRated(id: Long, rated: Boolean) = db.tx { update("UPDATE items SET is_rated = ? WHERE id = ?", rated, id) }
+
+    /** Setzt alles, was in der Metadaten-Datei steht, auf den Stand von [record] zurück. */
+    suspend fun restore(record: ItemRecord) = db.tx {
+        update(
+            "UPDATE items SET title = ?, creator = ?, description = ?, is_ambient = ?, is_rated = ? WHERE id = ?",
+            record.title, record.creator, record.description, record.ambient, record.rated, record.id,
+        )
+        setLevels(record.id, record.levels)
     }
 
     suspend fun setPaths(id: Long, audioPath: String, coverPath: String?) = db.tx {
@@ -335,6 +370,8 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             addedAt = getLong("added_at"),
             folder = folderOf(audioPath),
             isAmbient = getInt("is_ambient") == 1,
+            isRated = getInt("is_rated") == 1,
+            isVideo = isVideo(audioPath),
         )
     }
 
@@ -347,6 +384,8 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         levels = emptyMap(),
         sourceUrl = getString("source_url"),
         ambient = getInt("is_ambient") == 1,
+        description = getString("description"),
+        rated = getInt("is_rated") == 1,
     )
 
     private companion object {

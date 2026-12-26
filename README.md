@@ -41,6 +41,30 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   Benutzer ein. Gesperrte Inhalte sind für andere unsichtbar, Admins sehen alles.
 - **Creator:** Links zu YouTube, Patreon, Fansly & Co. und ein Profilbild (Upload oder vom YouTube-Kanal).
 
+### Zugang für Agenten (MCP)
+
+`POST /mcp` spricht das Model Context Protocol (Streamable HTTP, zustandslos). Die Tools decken alles ab,
+was die Weboberfläche kann, und rufen dafür dieselbe API mit denselben Rechten auf; dazu kommen:
+
+- **Anhören und ansehen:** `listen_item` liefert einen Ausschnitt als MP3 (Stereo) direkt im Ergebnis,
+  `view_item_frames` Einzelbilder eines Videos. `create_media_link` gibt einen Link ohne Anmeldung auf die
+  Originaldatei (mit Range-Requests) oder einen Ausschnitt, eine Stunde gültig.
+- **Hochladen:** `upload_clip` (Base64 oder Datei aus dem Chat) und `create_upload_link` für große Dateien,
+  auch in Teilen. Vorhandene Dateien werden nie überschrieben.
+- **Klassifizieren:** `set_triggers` für mehrere Tracks auf einmal, Beschreibung des Inhalts (steht auch in
+  der Metadaten-Datei), Filter `untagged` für Tracks ohne Trigger und `unrated` für alles, was noch niemand bewertet hat
+  (jede Änderung der Trigger in App, Weboberfläche oder per Tool gilt als Bewertung).
+
+Anmeldung per `Authorization: Bearer <ASMR_AGENT_API_KEY>`; der Schlüssel gilt für `/mcp` und die ganze API
+und handelt als Konto `ASMR_AGENT_USER`, das eigene Favoriten und Playlists hat. Gesperrt wird der Zugang,
+indem man den Schlüssel entfernt; ein gelöschtes Konto legt der nächste Start neu an. Danach auch die Benutzerliste prüfen: mit Admin-Rechten
+kann ein Agent Konten anlegen und Passwörter setzen. Session-Tokens gehen ebenso.
+Clients, die nur OAuth anbieten (z.B. ChatGPT), brauchen ein MCP-Gateway davor, das den Schlüssel ergänzt. Neue Funktionen der Weboberfläche
+bekommen auch ein Tool in `mcp/McpTools.kt`.
+
+Dieselben Funktionen ohne MCP: `GET /api/items/{id}/clip?start=&duration=`, `GET /api/items/{id}/frame?at=`,
+`POST /api/items/{id}/link`, `POST /api/uploads?fileName=…` (Datei im Body), `POST /api/uploads/link`.
+
 ### SSO
 
 Ablauf für die App: Die App öffnet `/api/auth/sso/start` im Custom Tab, der Server führt den
@@ -62,8 +86,11 @@ Im Provider (Authentik) als Redirect-URI eintragen: `https://<host>/api/auth/sso
 | `ASMR_PORT` | HTTP-Port | `8080` |
 | `ASMR_DATA_DIR` | Datenbank, temporäre Downloads | `/data` |
 | `ASMR_MEDIA_DIR` | Audiodateien und Cover | `/media` |
-| `ASMR_PUBLIC_URL` | öffentliche Basis-URL, Pflicht für SSO | – |
+| `ASMR_PUBLIC_URL` | öffentliche Basis-URL, Pflicht für SSO; Basis der Links für Agenten, sonst zählt die Adresse der Anfrage | – |
 | `ASMR_YTDLP` | Pfad zu yt-dlp | `yt-dlp` |
+| `ASMR_AGENT_API_KEY` | Schlüssel für Agenten, mindestens 32 Zeichen; leer schaltet den Zugang ab. Auch als Datei über `ASMR_AGENT_API_KEY_FILE` | – |
+| `ASMR_AGENT_USER` | Konto, als das der Schlüssel handelt; fehlt es, legt der Server es als Admin ohne Passwort an | `agent` |
+| `ASMR_MAX_UPLOAD_MB` | größte Datei beim Hochladen | `2048` |
 | `ASMR_OIDC_CLIENT_ID` | aktiviert SSO | – |
 | `ASMR_OIDC_CLIENT_SECRET` | leer bei Public Client | – |
 | `ASMR_OIDC_CLIENT_SECRET_FILE` | Datei mit dem Client-Secret (z. B. `/run/secrets/asmr_oidc_client_secret`); ein gesetztes `ASMR_OIDC_CLIENT_SECRET` gewinnt, eine leere Datei gilt als nicht gesetzt, eine unlesbare bricht den Start ab | – |
@@ -130,7 +157,7 @@ Resource Sync auf `vm-docker-01`. Dafür braucht das Repo das Secret `GITOPS_DEP
 ## Offene Fragen
 
 - Fortschritt merken: nur für lange Items (etwa > 30 min)?
-- Weitere Importwege (Patreon-Downloads, Upload)?
+- Weitere Importwege (Patreon-Downloads)?
 
 ## Entwicklung
 

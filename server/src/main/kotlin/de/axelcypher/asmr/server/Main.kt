@@ -13,12 +13,14 @@ import de.axelcypher.asmr.server.db.Database
 import de.axelcypher.asmr.server.db.FolderAccessStore
 import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
+import de.axelcypher.asmr.server.db.UserRecord
 import de.axelcypher.asmr.server.db.UserStore
 import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.imports.YtDlpAvatarFetcher
 import de.axelcypher.asmr.server.imports.YtDlpDownloader
 import de.axelcypher.asmr.server.library.FfmpegProbe
 import de.axelcypher.asmr.server.library.LibraryScanner
+import de.axelcypher.asmr.server.routes.LinkStore
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
@@ -74,6 +76,17 @@ fun main() {
         mediaDir = config.mediaDir,
         libraryLock = libraryLock,
     )
+    val agent = config.agentKey?.let { key ->
+        val user = runBlocking { agentUser(users, config.agentUser, log) }
+        log.info("Agenten-Zugang aktiv (Konto {})", user.username)
+        AgentAccess(key, user, users)
+    }
+    // Umkodieren und Uploads dauern: kein Zeitlimit, die Routen selbst sind begrenzt.
+    val selfClient = HttpClient(CIO) {
+        engine { requestTimeout = 0 }
+        defaultRequest { url("http://127.0.0.1:${config.port}") }
+    }
+    val links = LinkStore(config.dataDir.resolve("tmp/uploads")).also { it.clearLeftovers() }
     val services = Services(
         users = users,
         items = items,
@@ -91,13 +104,26 @@ fun main() {
         mediaDir = config.mediaDir,
         coverDir = coverDir,
         avatarDir = config.dataDir.resolve("avatars").createDirectories(),
+        links = links,
+        publicUrl = config.publicUrl,
+        maxUploadBytes = config.maxUploadBytes,
+        agent = agent,
+        selfClient = { selfClient },
     )
 
     embeddedServer(Netty, port = config.port) {
         asmrModule(services)
         worker.start(this)
         scanner.start(this, config.scanIntervalMinutes.minutes)
+        links.start(this)
     }.start(wait = true)
+}
+
+/** Das Konto der Agenten; ein vorhandenes behält seine Rechte, ein fehlendes wird Admin ohne Passwort. */
+internal suspend fun agentUser(users: UserStore, username: String, log: org.slf4j.Logger): UserRecord {
+    val user = users.byUsername(username) ?: users.create(username, password = null, isAdmin = true)
+    if (!user.isAdmin) log.warn("Konto {} ist kein Admin: Agenten können nur lesen und Importe starten", username)
+    return user
 }
 
 /** Ohne Konten legt der Server einen Admin an und schreibt das Passwort einmalig ins Log. */

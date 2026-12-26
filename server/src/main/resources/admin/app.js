@@ -393,6 +393,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
     const viaFolder = c.detail.folders.some((f) => item.folder === f || item.folder.startsWith(`${f}/`));
     return { c, box, label: h('label', { class: 'check' }, box, c.name, viaFolder && h('span', { class: 'muted small' }, '(über Ordner)')) };
   });
+  const description = h('textarea', { placeholder: 'Was kommt in dem Track vor?' }, item.description || '');
   const levels = { ...item.levels };
   const matrix = levelMatrix(levels);
 
@@ -400,6 +401,7 @@ async function trackEditor(panel, id, onSaved, onClose) {
     const patch = {};
     if (title.value.trim() !== item.title) patch.title = title.value.trim();
     if (creator.value.trim() !== (item.creator || '')) patch.creator = creator.value.trim();
+    if (description.value.trim() !== (item.description || '').trim()) patch.description = description.value.trim();
     const cleaned = Object.fromEntries(Object.entries(levels).filter(([, l]) => l > 0));
     if (JSON.stringify(cleaned) !== JSON.stringify(item.levels)) patch.levels = cleaned;
     if (folder.value !== item.folder) patch.folder = folder.value;
@@ -415,10 +417,11 @@ async function trackEditor(panel, id, onSaved, onClose) {
     h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio` }),
     h('label', { class: 'muted small' }, 'Titel'), title,
     h('label', { class: 'muted small' }, 'ASMRtist'), creator,
+    h('label', { class: 'muted small' }, 'Beschreibung'), description,
     h('label', { class: 'muted small' }, 'Ordner (verschiebt die Datei auf dem NAS)'), folder,
     categoryGroups(categoryBoxes),
     h('h3', {}, 'Trigger-Matrix'), matrix,
-    item.sourceUrl && h('p', { class: 'small' }, 'Quelle: ', h('a', { href: item.sourceUrl, target: '_blank', rel: 'noreferrer' }, item.sourceUrl)),
+    /^https?:/i.test(item.sourceUrl || '') && h('p', { class: 'small' }, 'Quelle: ', h('a', { href: item.sourceUrl, target: '_blank', rel: 'noreferrer' }, item.sourceUrl)),
     h('div', { class: 'row' },
       h('button', { class: 'primary', onclick: async () => { if (await run(save, 'Gespeichert') !== undefined) { await onSaved(); trackEditor(panel, id, onSaved, onClose); } } }, 'Speichern'),
       h('span', { class: 'grow' }),
@@ -504,11 +507,7 @@ function bulkActions(ids, after) {
     h('div', { class: 'row' },
       trigger, level, levelLabel,
       h('button', {
-        onclick: () => trigger.value && each(async (id) => {
-          const item = await api(`/items/${id}`);
-          const levels = { ...item.levels, [trigger.value]: Number(level.value) };
-          await api(`/items/${id}`, { method: 'PATCH', body: { levels: Object.fromEntries(Object.entries(levels).filter(([, l]) => l > 0)) } });
-        }, 'Trigger gesetzt'),
+        onclick: () => trigger.value && each((id) => api(`/items/${id}`, { method: 'PATCH', body: { levelChanges: { [trigger.value]: Number(level.value) } } }), 'Trigger gesetzt'),
       }, 'Trigger setzen'),
       folder,
       h('button', { onclick: () => folder.value !== '__' && each((id) => api(`/items/${id}`, { method: 'PATCH', body: { folder: folder.value } }), 'Verschoben') }, 'Verschieben')),

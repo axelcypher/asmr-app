@@ -23,6 +23,9 @@ data class SidecarMetadata(
     val sourceUrl: String? = null,
     /** Als Ambiente markiert. */
     val ambient: Boolean? = null,
+    val description: String? = null,
+    /** Trigger bestätigt oder geändert, nicht nur automatisch erkannt. */
+    val rated: Boolean? = null,
 )
 
 object Sidecars {

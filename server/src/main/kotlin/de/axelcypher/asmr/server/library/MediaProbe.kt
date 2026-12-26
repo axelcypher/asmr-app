@@ -5,9 +5,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
+import kotlin.io.path.fileSize
 
 data class MediaInfo(
     val durationSeconds: Double?,
@@ -23,11 +24,17 @@ interface MediaProbe {
     fun thumbnail(file: Path, target: Path): Boolean
 }
 
+/**
+ * Nur echte Mediencontainer: eine als .mp3 getarnte Playlist (HLS, concat) könnte ffmpeg sonst andere
+ * Dateien des Servers oder Adressen im Netz öffnen lassen.
+ */
+internal const val MEDIA_FORMATS = "mp3,aac,ogg,flac,wav,w64,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts"
+
 /** ffprobe/ffmpeg aus dem Container-Image. */
 class FfmpegProbe : MediaProbe {
 
     override fun probe(file: Path): MediaInfo? {
-        val output = run("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", file.toString())
+        val output = run("ffprobe", "-v", "quiet", "-format_whitelist", MEDIA_FORMATS, "-print_format", "json", "-show_format", file.toString())
             ?: return null
         val format = ApiJson.parseToJsonElement(output).let { it as? JsonObject }?.get("format") as? JsonObject
             ?: return null
@@ -45,23 +52,21 @@ class FfmpegProbe : MediaProbe {
     override fun thumbnail(file: Path, target: Path): Boolean {
         target.parent.createDirectories()
         run(
-            "ffmpeg", "-v", "quiet", "-y", "-ss", "30", "-i", file.toString(),
+            "ffmpeg", "-v", "quiet", "-y", "-ss", "30", "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(),
             "-frames:v", "1", "-vf", "scale=480:-2", target.toString(),
         )
-        if (target.exists()) return true
+        if (target.exists() && target.fileSize() > 0) return true
         // Kürzer als 30 s: erstes Bild nehmen.
-        run("ffmpeg", "-v", "quiet", "-y", "-i", file.toString(), "-frames:v", "1", "-vf", "scale=480:-2", target.toString())
-        return target.exists()
+        run("ffmpeg", "-v", "quiet", "-y", "-format_whitelist", MEDIA_FORMATS, "-i", file.toString(), "-frames:v", "1", "-vf", "scale=480:-2", target.toString())
+        if (target.exists() && target.fileSize() > 0) return true
+        target.deleteIfExists()
+        return false
     }
 
-    private fun run(vararg command: String): String? {
-        val process = runCatching { ProcessBuilder(*command).redirectErrorStream(true).start() }.getOrNull()
-            ?: return null
-        val output = process.inputStream.bufferedReader().readText()
-        if (!process.waitFor(2, TimeUnit.MINUTES)) {
-            process.destroyForcibly()
-            return null
-        }
-        return output.takeIf { process.exitValue() == 0 }
+    private fun run(vararg command: String): String? = runMedia(command.toList(), TIMEOUT_SECONDS).output?.decodeToString()
+
+    private companion object {
+        /** Läuft unter der Sperre der Bibliothek, darf also nicht lange dauern; eine NAS-Platte wacht in der Zeit auf. */
+        const val TIMEOUT_SECONDS = 30L
     }
 }
