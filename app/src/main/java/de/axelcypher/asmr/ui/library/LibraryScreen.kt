@@ -488,6 +488,7 @@ private fun LibraryDialogs(
             name = dialog.name,
             client = client,
             serverUrl = state.serverUrl,
+            imageVersion = state.imageVersion,
             isAdmin = state.isAdmin,
             onImagesChanged = viewModel::imagesChanged,
             onDismiss = {

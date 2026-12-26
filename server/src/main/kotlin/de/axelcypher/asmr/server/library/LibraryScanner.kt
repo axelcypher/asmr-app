@@ -266,6 +266,7 @@ class LibraryScanner(
                 }
                 ownImages(audio).filter { jpeg == null || it != target }.forEach { Files.deleteIfExists(it) }
             }
+            if (jpeg != null) coverTimes[relativePath(target)] = target.toFile().lastModified()
             items.setCover(id, findCover(audio))
         }
         imagesChanged()

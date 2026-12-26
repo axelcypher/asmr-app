@@ -25,7 +25,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,6 +56,8 @@ fun CreatorSheet(
     name: String,
     client: AsmrClient,
     serverUrl: String,
+    /** Hängt an der Bild-URL, damit Coil nach einem Wechsel nicht das alte Bild aus dem Cache zeigt. */
+    imageVersion: Long,
     isAdmin: Boolean,
     onImagesChanged: () -> Unit,
     onDismiss: () -> Unit,
@@ -69,8 +70,6 @@ fun CreatorSheet(
     var linksText by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    // Hängt an der Bild-URL, damit Coil nach einem Wechsel nicht das alte Bild aus dem Cache zeigt.
-    var imageVersion by remember { mutableIntStateOf(0) }
 
     fun run(block: suspend () -> CreatorDto) {
         busy = true
@@ -90,17 +89,12 @@ fun CreatorSheet(
         }
     }
 
-    fun imageChanged() {
-        imageVersion++
-        onImagesChanged()
-    }
-
     LaunchedEffect(name) { run { client.creator(name) } }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) run {
             val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)!!.use { it.readBytes() } }
-            client.uploadAvatar(name, bytes).also { imageChanged() }
+            client.uploadAvatar(name, bytes).also { onImagesChanged() }
         }
     }
 
@@ -180,7 +174,7 @@ fun CreatorSheet(
                             enabled = !busy,
                         ) { Text("Bild wählen") }
                         OutlinedButton(
-                            onClick = { run { client.fetchAvatar(name).also { imageChanged() } } },
+                            onClick = { run { client.fetchAvatar(name).also { onImagesChanged() } } },
                             enabled = !busy && links.any { it.label == "YouTube" },
                         ) { Text("Bild von YouTube") }
                     }

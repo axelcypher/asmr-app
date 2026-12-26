@@ -383,6 +383,29 @@ class AgentApiTest {
         assertEquals(HttpStatusCode.NotFound, api.http.get("/api/links/geraten").status)
     }
 
+    /** Ein 40x80 großes Bild (rot oben links, sonst blau), so abgelegt, wie es eine Kamera mit dieser EXIF-Drehung speichert. */
+    private fun turnedPhoto(orientation: Int): ByteArray {
+        val (width, height) = if (orientation > 4) 80 to 40 else 40 to 80
+        val stored = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        for (x in 0 until 40) for (y in 0 until 80) {
+            // Zeile 0 und Spalte 0 der gespeicherten Datei liegen laut EXIF an diesen Seiten des Bildes.
+            val (column, row) = when (orientation) {
+                1 -> x to y
+                2 -> 39 - x to y
+                3 -> 39 - x to 79 - y
+                4 -> x to 79 - y
+                5 -> y to x
+                6 -> y to 39 - x
+                7 -> 79 - y to 39 - x
+                else -> 79 - y to x
+            }
+            stored.setRGB(column, row, if (x < 20 && y < 40) 0xFF0000 else 0x0000FF)
+        }
+        val jpeg = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(stored, "jpg", it) }.toByteArray()
+        val exif = "FFE1002245786966000049492A000800000001001201030001000000${"%02X".format(orientation)}00000000000000"
+        return jpeg.copyOf(2) + java.util.HexFormat.of().parseHex(exif) + jpeg.drop(2)
+    }
+
     @Test
     fun `cover eines tracks setzen und entfernen`() = api(
         chatFiles = { address, _ -> if (address == "https://bilder.example/a.png") PNG else throw ToolException("Datei nicht abrufbar") },
@@ -395,6 +418,7 @@ class AgentApiTest {
 
         assertTrue("\"hasCover\":true" in api.call("set_item_cover", """{"itemId":$id,"imageUrl":"https://bilder.example/a.png"}"""))
         assertTrue(imageVersion() > before)
+        assertTrue(api.item(id).hasOwnCover)
         assertEquals(HttpStatusCode.OK, coverStatus(id))
         assertEquals(listOf("regen.jpg", "regen.mp3"), media.resolve("Gibi").listDirectoryEntries().map { it.fileName.toString() }.sorted())
 
@@ -407,6 +431,7 @@ class AgentApiTest {
         assertEquals("Gibi/regen.jpg", items.record(id)!!.coverPath)
         api.call("remove_item_cover", """{"itemId":$id}""")
         assertEquals("Gibi/cover.jpg", items.record(id)!!.coverPath)
+        assertEquals(true to false, api.item(id).run { hasCover to hasOwnCover })
         assertFalse(media.resolve("Gibi/regen.jpg").exists())
 
         // Unlesbares lässt das vorhandene Bild in Ruhe.
@@ -417,6 +442,15 @@ class AgentApiTest {
         assertTrue("Genau eines" in api.fails("set_item_cover", """{"itemId":$id,"imageBase64":"eHh4","atSeconds":1}"""))
         assertTrue("Kein Bild" in api.fails("set_item_cover", """{"itemId":$id,"atSeconds":1}"""))
         assertContentEquals(stored, media.resolve("Gibi/regen.jpg").readBytes())
+
+        // Jede EXIF-Drehung zeigt am Ende dasselbe Bild: rot oben links, sonst blau.
+        for (orientation in 1..8) {
+            api.call("set_item_cover", """{"itemId":$id,"imageBase64":"${Base64.getEncoder().encodeToString(turnedPhoto(orientation))}"}""")
+            val upright = javax.imageio.ImageIO.read(media.resolve("Gibi/regen.jpg").toFile())
+            assertEquals(40 to 80, upright.width to upright.height, "Drehung $orientation")
+            val red = listOf(10 to 20, 30 to 20, 10 to 60, 30 to 60).map { (x, y) -> java.awt.Color(upright.getRGB(x, y)).red > 128 }
+            assertEquals(listOf(true, false, false, false), red, "Drehung $orientation")
+        }
 
         val video = api.scanned("film.mp4")
         api.call("set_item_cover", """{"itemId":$video,"atSeconds":1}""")

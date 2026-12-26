@@ -76,7 +76,7 @@ class McpTools(private val services: Services) {
 
     private fun tracks() = listOf(
         Tool(
-            "list_items", "Tracks suchen und filtern, seitenweise. Ohne Filter alle.", READ,
+            "list_items", "Tracks suchen und filtern, seitenweise. Ohne Filter alle. hasOwnCover false: Der Track hat kein eigenes Cover, hasCover zählt auch Bilder von Ordner, Video und Creator.", READ,
             listOf(
                 text("search", "Text in Titel oder Creator"),
                 textList("tags", "Nur Tracks mit allen diesen Triggern"),

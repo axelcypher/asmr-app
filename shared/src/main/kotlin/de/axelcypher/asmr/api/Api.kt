@@ -76,6 +76,8 @@ data class ItemDto(
     /** Jemand hat die Trigger bestätigt oder geändert; sonst stammen sie nur aus der Erkennung. */
     val isRated: Boolean = false,
     val isVideo: Boolean = false,
+    /** Das Cover gehört nur diesem Track; sonst stammt es von Ordner, Vorschaubild oder Creator. */
+    val hasOwnCover: Boolean = false,
 )
 
 @Serializable

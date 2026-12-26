@@ -412,12 +412,24 @@ async function trackEditor(panel, id, onSaved, onClose) {
   };
 
   const cover = h('input', { type: 'file', accept: 'image/*' });
+  const coverImage = h('img', { class: 'cover', style: { width: '100%', borderRadius: '10px' } });
+  const removeCover = h('button', {
+    onclick: async () => {
+      if (!confirm(`Eigenes Cover von "${item.title}" löschen? Danach gilt das Bild des Ordners oder Creators.`)) return;
+      if (await run(() => api(`/items/${id}/cover`, { method: 'DELETE' }), 'Cover entfernt') !== undefined) await coverChanged();
+    },
+  }, 'Entfernen');
+  const showCover = (track) => {
+    coverImage.hidden = !track.hasCover;
+    coverImage.src = track.hasCover ? `/api/items/${id}/cover?t=${Date.now()}` : '';
+    removeCover.hidden = !track.hasOwnCover;
+  };
+  showCover(item);
   // Nur das Bild neu laden: offene Änderungen in den Feldern sollen nicht verloren gehen.
   const coverChanged = async () => {
     trackState.coverVersion = Date.now();
     const changed = await api(`/items/${id}`);
-    const image = panel.querySelector('img.cover');
-    if (image) { image.hidden = !changed.hasCover; image.src = changed.hasCover ? `/api/items/${id}/cover?t=${Date.now()}` : ''; }
+    showCover(changed);
     await onSaved();
   };
   cover.addEventListener('change', async () => {
@@ -428,14 +440,9 @@ async function trackEditor(panel, id, onSaved, onClose) {
 
   clear(panel, h('div', { class: 'card stack' },
     h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Track bearbeiten'), h('button', { onclick: onClose }, 'Schließen')),
-    h('img', { class: 'cover', hidden: !item.hasCover, src: item.hasCover ? `/api/items/${id}/cover?t=${Date.now()}` : '', style: { width: '100%', borderRadius: '10px' } }),
+    coverImage,
     h('label', { class: 'muted small' }, 'Eigenes Cover (liegt als Bild neben der Datei auf dem NAS)'),
-    h('div', { class: 'row' }, cover, h('button', {
-      onclick: async () => {
-        if (!confirm(`Eigenes Cover von "${item.title}" löschen? Danach gilt das Bild des Ordners oder Creators.`)) return;
-        if (await run(() => api(`/items/${id}/cover`, { method: 'DELETE' }), 'Cover entfernt') !== undefined) await coverChanged();
-      },
-    }, 'Entfernen')),
+    h('div', { class: 'row' }, cover, removeCover),
     h('audio', { controls: true, preload: 'none', src: `/api/items/${id}/audio` }),
     h('label', { class: 'muted small' }, 'Titel'), title,
     h('label', { class: 'muted small' }, 'ASMRtist'), creator,
