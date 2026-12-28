@@ -61,6 +61,8 @@ class UserStore(private val db: Database, private val now: () -> Long = System::
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             freeUsername(username), displayName, email, password?.let(Passwords::hash), isAdmin, oidcSubject, now(),
         )
+        // Eine freie ID kann von einem gelöschten Konto stammen, dessen Freigaben früher stehen blieben.
+        removeAccess(id)
         userById(id)!!
     }
 
@@ -82,12 +84,15 @@ class UserStore(private val db: Database, private val now: () -> Long = System::
         if (isAdmin != null) update("UPDATE users SET is_admin = ? WHERE id = ?", isAdmin, userId)
     }
 
-    suspend fun setPassword(userId: Long, password: String) =
-        db.tx { update("UPDATE users SET password_hash = ? WHERE id = ?", Passwords.hash(password), userId) }
+    /** Meldet alle Geräte des Kontos ab, außer dem mit [keepToken]. */
+    suspend fun setPassword(userId: Long, password: String, keepToken: String? = null) = db.tx {
+        update("UPDATE users SET password_hash = ? WHERE id = ?", Passwords.hash(password), userId)
+        update("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", userId, keepToken?.let(::sha256Hex).orEmpty())
+    }
 
     /** SQLite vergibt freie IDs neu: die Freigaben verschwinden deshalb in derselben Transaktion. */
     suspend fun delete(userId: Long) = db.tx {
-        removeFromPlaylistAccess(userId)
+        removeAccess(userId)
         update("DELETE FROM users WHERE id = ?", userId)
     }
 
@@ -124,6 +129,11 @@ class UserStore(private val db: Database, private val now: () -> Long = System::
 
     suspend fun deleteSession(token: String) =
         db.tx { update("DELETE FROM sessions WHERE token_hash = ?", sha256Hex(token)) }
+
+    private fun Connection.removeAccess(userId: Long) {
+        removeFromPlaylistAccess(userId)
+        removeFromFolderAccess(userId)
+    }
 
     private fun Connection.userById(id: Long) =
         queryOne("SELECT * FROM users WHERE id = ?", id) { it.toUser() }

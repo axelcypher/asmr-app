@@ -6,8 +6,11 @@ import de.axelcypher.asmr.server.db.ImportStore
 import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.NewItem
 import de.axelcypher.asmr.server.library.LibraryScanner
+import de.axelcypher.asmr.server.library.MEDIA_MISSING
 import de.axelcypher.asmr.server.library.SidecarMetadata
 import de.axelcypher.asmr.server.library.Sidecars
+import de.axelcypher.asmr.server.library.isIgnored
+import de.axelcypher.asmr.server.library.mediaMissing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -56,6 +59,7 @@ class ImportWorker(
         val workDir = tempDir.resolve("import-$jobId")
         try {
             refuse(job)?.let { throw DownloadException(it) }
+            checkMedia()
             workDir.deleteRecursively()
             workDir.createDirectories()
             val downloads = downloader.download(job.url, workDir)
@@ -72,13 +76,18 @@ class ImportWorker(
         }
     }
 
+    private suspend fun checkMedia() {
+        if (mediaMissing(items, mediaDir)) throw DownloadException(MEDIA_MISSING)
+    }
+
     private suspend fun store(download: Download): Long = libraryLock.withLock {
+        checkMedia()
         val info = download.info
         val sourceKey = "${info.extractor}:${info.id}"
         items.idBySourceKey(sourceKey)?.let { return@withLock it }
 
-        val folder = mediaDir.resolve(safeName(info.uploader ?: "Unbekannt")).createDirectories()
-        val baseName = "${safeName(info.title)} [${safeName(info.id)}]"
+        val folder = mediaDir.resolve(visibleName(info.uploader ?: "Unbekannt")).createDirectories()
+        val baseName = "${visibleName(info.title)} [${safeName(info.id)}]"
         // Derselbe Clip kann schon hochgeladen oder von Hand abgelegt sein, auch mit eigenen Metadaten.
         LibraryScanner.MEDIA_EXTENSIONS.map { folder.resolve("$baseName.$it") }.filter { it.exists() }.forEach { existing ->
             val id = items.idByAudioPath(relativePath(existing))
@@ -130,6 +139,9 @@ class ImportWorker(
 
         fun safeName(value: String): String =
             shortened(value.replace(UNSAFE, "_").trim().trim('.')).ifEmpty { "_" }
+
+        /** Wie [safeName]; was wie ein versteckter oder System-Ordner aussähe (`@name`), überginge der Scan. */
+        fun visibleName(value: String): String = safeName(value).let { if (isIgnored(it)) "_$it" else it }
 
         /** Kürzt nur zwischen ganzen Zeichen, ein halbes Emoji ergäbe einen ungültigen Dateinamen. */
         private fun shortened(name: String): String {

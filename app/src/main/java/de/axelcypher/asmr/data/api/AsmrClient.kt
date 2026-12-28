@@ -37,6 +37,7 @@ import io.ktor.client.plugins.auth.providers.BearerTokens
 import io.ktor.client.plugins.auth.providers.bearer
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
@@ -247,10 +248,23 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
 
     /** Gefilterte Trackliste, z.B. `favorites=true`, `ambient=true`, `creator=…`, `category=…`. */
     suspend fun itemsWhere(vararg filters: Pair<String, String>): List<ItemDto> =
-        httpClient.get("${base()}/api/items") {
-            filters.forEach { (key, value) -> parameter(key, value) }
-            parameter("pageSize", 200)
-        }.body<ItemPage>().items
+        allPages { filters.forEach { (key, value) -> parameter(key, value) } }
+
+    /** Alle Treffer; der Server gibt höchstens [MAX_PAGE_SIZE] auf einmal heraus. */
+    private suspend fun allPages(filters: HttpRequestBuilder.() -> Unit): List<ItemDto> {
+        val found = LinkedHashMap<Long, ItemDto>()
+        var page = 0
+        do {
+            val result = httpClient.get("${base()}/api/items") {
+                filters()
+                parameter("page", page)
+                parameter("pageSize", MAX_PAGE_SIZE)
+            }.body<ItemPage>()
+            result.items.forEach { found[it.id] = it }
+            page++
+        } while (result.items.isNotEmpty() && page * result.pageSize < result.total)
+        return found.values.toList()
+    }
 
     /** Trigger mit Anzahl (nur sichtbare Tracks), für die Filterauswahl. */
     suspend fun tags(): List<de.axelcypher.asmr.api.TagDto> = httpClient.get("${base()}/api/tags").body()
@@ -264,16 +278,20 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
         minDuration: Int?,
         maxDuration: Int?,
         sort: de.axelcypher.asmr.api.ItemSort,
-    ): List<ItemDto> = httpClient.get("${base()}/api/items") {
-        if (query.isNotBlank()) parameter("q", query.trim())
-        tags.forEach { parameter("tag", it) }
-        creator?.let { parameter("creator", it) }
-        if (favoritesOnly) parameter("favorites", "true")
-        minDuration?.let { parameter("minDuration", it) }
-        maxDuration?.let { parameter("maxDuration", it) }
-        parameter("sort", sort.name)
-        parameter("pageSize", 200)
-    }.body<ItemPage>().items
+    ): List<ItemDto> {
+        // Zufällig mischt der Server jede Seite neu, dabei gingen Treffer verloren: das macht die App selbst.
+        val random = sort == de.axelcypher.asmr.api.ItemSort.RANDOM
+        val found = allPages {
+            if (query.isNotBlank()) parameter("q", query.trim())
+            tags.forEach { parameter("tag", it) }
+            creator?.let { parameter("creator", it) }
+            if (favoritesOnly) parameter("favorites", "true")
+            minDuration?.let { parameter("minDuration", it) }
+            maxDuration?.let { parameter("maxDuration", it) }
+            parameter("sort", (if (random) de.axelcypher.asmr.api.ItemSort.TITLE else sort).name)
+        }
+        return if (random) found.shuffled() else found
+    }
 
     suspend fun setFavorite(itemId: Long, favorite: Boolean) {
         val url = "${base()}/api/items/$itemId/favorite"
@@ -395,6 +413,7 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
 
     companion object {
         const val PAGE_SIZE = 60
+        const val MAX_PAGE_SIZE = 200
 
         fun coverUrl(serverUrl: String, itemId: Long) = "$serverUrl/api/items/$itemId/cover"
 

@@ -100,7 +100,9 @@ fun Route.itemRoutes(services: Services) {
 
             delete {
                 call.requireAdmin()
-                services.scanner.delete(call.longParameter("id"))
+                val id = call.longParameter("id")
+                services.items.record(id) ?: notFound()
+                services.scanner.delete(id)
                 call.respond(HttpStatusCode.NoContent)
             }
 

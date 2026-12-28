@@ -473,9 +473,12 @@ class LibraryViewModel(
 
     fun checkForUpdate(manual: Boolean = false) {
         viewModelScope.launch {
-            val update = runCatching { updater.check(settings.updateChannel.first()) }.getOrNull()
+            val found = runCatching { updater.check(settings.updateChannel.first()) }
+            val update = found.getOrNull()
             _state.update { it.copy(update = update) }
-            if (manual && update == null) messageChannel.send("Keine neuere Version")
+            if (manual && update == null) {
+                messageChannel.send(if (found.isFailure) "Suche nach Updates fehlgeschlagen" else "Keine neuere Version")
+            }
         }
     }
 

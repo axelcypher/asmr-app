@@ -18,7 +18,7 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
 
 - **Konten:** mehrere Benutzer mit eigenen Favoriten. Login per Passwort oder SSO (OIDC, z.B.
   Authentik). Session-Tokens werden nur gehasht gespeichert und laufen nach 180 Tagen ohne
-  Nutzung ab.
+  Nutzung ab. Ein neues Passwort meldet alle anderen Geräte des Kontos ab.
 - **Erster Start:** ohne Konten legt der Server `admin` mit Zufallspasswort an und schreibt das
   Passwort einmalig ins Log.
 - **Bibliothek:** Titel, Creator, Länge, Trigger-Tags, Cover; Suche, Filter nach mehreren Tags,
@@ -36,6 +36,7 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   Weboberfläche oder per `PUT /api/items/{id}/cover` (Bild im Body).
 - **Metadaten-Datei:** Titel, Creator und Bewertung stehen in `<name>.asmr.json` neben dem Track.
   Die App ändert nur diese Datei, nie den Dateinamen; der Scan liest sie, auch nach Datenbankverlust.
+  Liegen `regen.mp3` und `regen.mp4` nebeneinander, bekommt jede ihre eigene (`regen.mp3.asmr.json`).
 - **Bewertungsmatrix:** pro Track Stärke 0–10 je Trigger (Kisses, Talking, Licking, Scratching …);
   angezeigt werden nur Trigger über 0. Erkannte Trigger starten bei 5.
 - **Beschneiden:** Admins markieren in der Weboberfläche (Track → Beschneiden) oder per MCP Teile, die der Player
@@ -47,6 +48,8 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   weites Vorspulen dauert bei ihnen dadurch länger (Downloads nicht). API: `PATCH /api/items/{id}` mit `skips`, `GET /api/items/{id}/pauses`.
 - **Zugriff:** Admins schränken Ordner (samt Unterordnern) auf SSO-Gruppen und/oder einzelne
   Benutzer ein. Gesperrte Inhalte sind für andere unsichtbar, Admins sehen alles.
+  Wandert ein gesperrter Ordner auf dem NAS woandershin, wandert die Sperre mit; im Zweifel sperrt der Server
+  den neuen Ort und schreibt es ins Log.
 - **Kuratierte Playlists:** Admins machen Konten zu Kuratoren (Weboberfläche → Benutzer). Neue Playlists
   eines Kurators sind für alle sichtbar und tragen in der App das Kennzeichen "Kuratiert"; bisher private bleiben
   privat, wenn der Admin sie beim Ernennen nicht ausdrücklich freigibt. Auf der Seite "Kuratiert" schränken Admins
@@ -75,8 +78,9 @@ Angemeldet ist der Server höchstens bei Patreon und Fansly (siehe [Abo-Inhalte]
 | Spotify, Deezer, Amazon Music und andere Dienste mit Kopierschutz (DRM) | nein |
 | OnlyFans | nein |
 
-Außer bei Patreon und Fansly entsteht pro Adresse höchstens ein Track. Zeigt sie auf eine Playlist, werden die
-übrigen Einträge nicht importiert, auch wenn der Import als fertig gilt.
+Außer bei Patreon und Fansly entsteht pro Adresse höchstens ein Track. Zeigt sie auf eine Playlist oder
+einen Kanal, wird nur der erste Eintrag geladen; der fertige Import weist darauf hin. Laufende Livestreams lehnt der
+Server ab, ihre Aufzeichnung geht.
 
 Was nicht geht, im Browser herunterladen und die Datei per `POST /api/uploads` hochladen oder in den
 Medienordner legen.

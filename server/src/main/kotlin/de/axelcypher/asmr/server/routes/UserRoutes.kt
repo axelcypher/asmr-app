@@ -41,7 +41,7 @@ fun Route.userRoutes(services: Services) {
             throw ApiException(HttpStatusCode.Forbidden, "Aktuelles Passwort falsch")
         }
         checkPassword(request.newPassword)
-        services.users.setPassword(user.id, request.newPassword)
+        services.users.setPassword(user.id, request.newPassword, keepToken = call.principal<UserPrincipal>()!!.token)
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -78,7 +78,7 @@ fun Route.userRoutes(services: Services) {
             services.users.setAdmin(id, makeAdmin)
         }
         request.isCurator?.let { services.users.setCurator(id, it, request.sharePlaylists) }
-        request.password?.let { services.users.setPassword(id, it) }
+        request.password?.let { services.users.setPassword(id, it, keepToken = call.principal<UserPrincipal>()!!.token) }
         call.respond(services.users.byId(id)!!.toDto(services.playlists.privateCounts()[id] ?: 0))
     }
 
@@ -87,7 +87,6 @@ fun Route.userRoutes(services: Services) {
         val id = call.longParameter("id")
         if (id == admin.id) throw ApiException(HttpStatusCode.BadRequest, "Das eigene Konto kann nicht gelöscht werden")
         services.users.byId(id) ?: notFound()
-        services.folderAccess.removeUser(id)
         services.users.delete(id)
         call.respond(HttpStatusCode.NoContent)
     }
