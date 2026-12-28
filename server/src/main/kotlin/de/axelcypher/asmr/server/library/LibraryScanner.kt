@@ -8,7 +8,9 @@ import de.axelcypher.asmr.server.db.FolderPathOwner
 import de.axelcypher.asmr.server.db.ItemRecord
 import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.NewItem
+import de.axelcypher.asmr.server.db.commonEnd
 import de.axelcypher.asmr.server.db.folderOf
+import de.axelcypher.asmr.server.db.folders
 import de.axelcypher.asmr.server.db.normalizeLevels
 import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.imports.TriggerTags
@@ -155,6 +157,15 @@ class LibraryScanner(
         // exists: seit dem Einlesen kann ein Upload oder Import dazugekommen sein.
         val missing = known.filter { (_, path) -> path !in present && !mediaDir.resolve(path).exists() }
         val missingByName = missing.groupBy { it.second.substringAfterLast('/') }
+        // Für Sperren zählt auch, was nicht eindeutig ist: dann der Ort, dessen Ordner am ehesten passen.
+        val moves = missing.flatMap { (_, old) ->
+            val places = newByName[old.substringAfterLast('/')].orEmpty().map(::relativePath).groupBy { commonEnd(folders(old), folders(it)) }
+            places.maxByOrNull { it.key }?.value.orEmpty().map { old to it }
+        }
+        if (moves.isNotEmpty()) {
+            val stayed = present.intersect(knownPaths)
+            folderOwners.forEach { it.filesMoved(moves, stayed) }
+        }
         val renames = mutableListOf<Pair<String, String>>()
         for ((name, gone) in missingByName) {
             val candidates = newByName[name] ?: continue
@@ -171,8 +182,8 @@ class LibraryScanner(
     /**
      * Leitet aus verschobenen Tracks umbenannte Ordner ab (gemeinsames Ende der Pfade abschneiden:
      * `A/Alt/x/t.mp3` -> `A/Neu/x/t.mp3` heißt `A/Alt` -> `A/Neu`) und zieht alles nach, was Ordnerpfade
-     * speichert (Zugriffsregeln, Kategorien, Ambiente). Nur eindeutige Zuordnungen, damit eine Sperre
-     * nie auf einem falschen Ordner landet.
+     * speichert (Zugriffsregeln, Kategorien, Ambiente). Nur eindeutige Zuordnungen; Sperren hat vorher
+     * schon [FolderPathOwner.filesMoved] gesetzt.
      */
     private suspend fun followRenamedFolders(moves: List<Pair<String, String>>, present: Set<String>) {
         val mapping = moves.map { (old, new) -> renamedPrefix(old, new) }
@@ -606,12 +617,14 @@ class LibraryScanner(
 
 fun isVideo(path: String) = path.substringAfterLast('.', "").lowercase() in LibraryScanner.VIDEO_EXTENSIONS
 
-/** Ordnerpaar (alt, neu) nach Abschneiden des gemeinsamen Endes; "" wenn nur die Datei gleich ist. */
+/**
+ * Ordnerpaar (alt, neu) nach Abschneiden des gemeinsamen Endes; "" für den Medienordner selbst. Je ein Ordner
+ * bleibt stehen: `Alt/t.mp3` -> `Archiv/Alt/t.mp3` heißt `Alt` -> `Archiv/Alt`.
+ */
 internal fun renamedPrefix(oldPath: String, newPath: String): Pair<String, String> {
-    val old = oldPath.split('/').dropLast(1)
-    val new = newPath.split('/').dropLast(1)
-    var common = 0
-    while (common < old.size && common < new.size && old[old.size - 1 - common] == new[new.size - 1 - common]) common++
+    val old = folders(oldPath)
+    val new = folders(newPath)
+    val common = commonEnd(old, new).coerceAtMost(minOf(old.size, new.size) - 1).coerceAtLeast(0)
     return old.dropLast(common).joinToString("/") to new.dropLast(common).joinToString("/")
 }
 

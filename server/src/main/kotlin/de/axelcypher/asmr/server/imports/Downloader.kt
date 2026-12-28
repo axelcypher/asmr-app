@@ -8,9 +8,12 @@ import kotlinx.serialization.Serializable
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.readText
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 
 data class SourceInfo(
     val id: String,
@@ -21,6 +24,8 @@ data class SourceInfo(
     val description: String?,
     val tags: List<String>,
     val webpageUrl: String,
+    /** Der Link führte zu mehreren Einträgen, dies ist der erste. */
+    val fromList: Boolean = false,
 )
 
 data class Download(val audio: Path, val cover: Path?, val info: SourceInfo)
@@ -37,22 +42,23 @@ class DownloadException(message: String) : Exception(message)
 
 internal data class ToolResult(val exitCode: Int, val output: String)
 
-/** Startet ein Ladeprogramm, gibt ihm [stdin] und sammelt seine Ausgabe; nach [timeoutMinutes] wird es beendet. */
-internal suspend fun runTool(command: List<String>, stdin: String = "", workDir: Path? = null, timeoutMinutes: Long = 240): ToolResult =
+/** Startet ein Ladeprogramm, gibt ihm [stdin] und sammelt seine Ausgabe; nach [timeout] wird es beendet. */
+internal suspend fun runTool(command: List<String>, stdin: String = "", workDir: Path? = null, timeout: Duration = 4.hours): ToolResult =
     runInterruptible(Dispatchers.IO) {
         val process = ProcessBuilder(command).directory(workDir?.toFile()).redirectErrorStream(true).start()
         // Der Wächter beendet einen hängenden Prozess und damit auch das Lesen der Ausgabe.
+        val timedOut = AtomicBoolean()
         val watchdog = CompletableFuture.supplyAsync(
-            { process.descendants().forEach(ProcessHandle::destroyForcibly); process.destroyForcibly() },
-            CompletableFuture.delayedExecutor(timeoutMinutes, TimeUnit.MINUTES),
+            { timedOut.set(true); process.descendants().forEach(ProcessHandle::destroyForcibly); process.destroyForcibly() },
+            CompletableFuture.delayedExecutor(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS),
         )
         try {
             // Beendet sich das Programm vor dem Lesen, zählt seine Ausgabe, nicht die geplatzte Pipe.
             runCatching { process.outputStream.use { it.write(stdin.toByteArray()) } }
             val output = process.inputStream.bufferedReader().readText()
             val exit = process.waitFor()
-            if (watchdog.isDone) {
-                throw DownloadException("${Path.of(command.first()).name} hat nach $timeoutMinutes Minuten abgebrochen")
+            if (timedOut.get()) {
+                throw DownloadException("${Path.of(command.first()).name} hat zu lange gebraucht (mehr als $timeout)")
             }
             ToolResult(exit, output)
         } finally {
@@ -64,14 +70,22 @@ internal suspend fun runTool(command: List<String>, stdin: String = "", workDir:
 /** Lädt mit yt-dlp nur die Audiospur (ohne Neukodierung) samt Thumbnail und Info-JSON. */
 class YtDlpDownloader(private val executable: String) : Downloader {
 
-    override suspend fun download(url: String, targetDir: Path) = Downloads(listOf(downloadOne(url, targetDir)))
+    override suspend fun download(url: String, targetDir: Path): Downloads {
+        val clip = downloadOne(url, targetDir)
+        return Downloads(listOf(clip), "Der Link führt zu einer Liste, importiert ist nur der erste Eintrag".takeIf { clip.info.fromList })
+    }
 
     /** [referer] brauchen eingebettete Player, die nur auf bestimmten Seiten laufen. */
     suspend fun downloadOne(url: String, targetDir: Path, referer: String? = null): Download {
         val result = runTool(
             buildList {
                 add(executable)
+                // Zeigt der Link nur auf eine Liste, hilft --no-playlist nicht: dann nur ihr erster Eintrag.
                 add("--no-playlist")
+                addAll(listOf("--playlist-items", "1"))
+                add("--no-write-playlist-metafiles")
+                // Ein Livestream liefe bis zu seinem Ende und hielte alle anderen Importe auf.
+                addAll(listOf("--match-filters", NOT_LIVE))
                 add("--no-progress")
                 referer?.let { addAll(listOf("--referer", it)) }
                 addAll(listOf("--format", "bestaudio/best"))
@@ -87,6 +101,9 @@ class YtDlpDownloader(private val executable: String) : Downloader {
         if (result.exitCode != 0) {
             val reason = result.output.lines().lastOrNull { it.startsWith("ERROR") } ?: result.output.takeLast(500)
             throw DownloadException(reason.trim())
+        }
+        if ("does not pass filter ($NOT_LIVE)" in result.output) {
+            throw DownloadException("Livestreams lassen sich nicht importieren, erst die Aufzeichnung danach")
         }
         return collect(targetDir)
     }
@@ -113,6 +130,8 @@ class YtDlpDownloader(private val executable: String) : Downloader {
         val description: String? = null,
         val tags: List<String> = emptyList(),
         @SerialName("webpage_url") val webpageUrl: String,
+        val playlist: String? = null,
+        @SerialName("playlist_count") val playlistCount: Int? = null,
     ) {
         fun toSourceInfo() = SourceInfo(
             id = id,
@@ -123,6 +142,11 @@ class YtDlpDownloader(private val executable: String) : Downloader {
             description = description,
             tags = tags,
             webpageUrl = webpageUrl,
+            fromList = playlist != null && playlistCount != 1,
         )
+    }
+
+    private companion object {
+        const val NOT_LIVE = "!is_live"
     }
 }

@@ -683,5 +683,6 @@ class RenameTest {
     fun `gemeinsames ende wird abgeschnitten`() {
         assertEquals("A/Alt" to "A/Neu", de.axelcypher.asmr.server.library.renamedPrefix("A/Alt/x/t.mp3", "A/Neu/x/t.mp3"))
         assertEquals("" to "B", de.axelcypher.asmr.server.library.renamedPrefix("t.mp3", "B/t.mp3"))
+        assertEquals("Alt" to "Archiv/Alt", de.axelcypher.asmr.server.library.renamedPrefix("Alt/t.mp3", "Archiv/Alt/t.mp3"))
     }
 }
