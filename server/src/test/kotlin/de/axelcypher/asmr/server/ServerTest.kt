@@ -47,11 +47,14 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
+import io.ktor.http.content.ByteArrayContent
+import io.ktor.http.content.ChannelWriterContent
 import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import io.ktor.utils.io.writeFully
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.coroutines.sync.Mutex
@@ -166,6 +169,32 @@ class ServerTest {
 
         client.post("/api/auth/logout") { bearerAuth(token) }
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/me") { bearerAuth(token) }.status)
+    }
+
+    @Test
+    fun `zu grosse anfragen werden abgewiesen`() = serverTest { client ->
+        users.create("tobias", "geheimes-passwort", isAdmin = true)
+        val token = client.login("tobias", "geheimes-passwort")
+        val json = { size: Int -> """{"username":"tobias","password":"${"x".repeat(size)}"}""".encodeToByteArray() }
+
+        val announced = client.post("/api/auth/login") { setBody(ByteArrayContent(json(17 * 1024), ContentType.Application.Json)) }
+        assertEquals(HttpStatusCode.PayloadTooLarge, announced.status)
+        // Ohne Content-Length zählt, was wirklich ankommt.
+        val chunked = client.post("/api/auth/login") {
+            setBody(ChannelWriterContent({ writeFully(json(64 * 1024)) }, ContentType.Application.Json))
+        }
+        assertEquals(HttpStatusCode.PayloadTooLarge, chunked.status)
+        val import = client.post("/api/imports") {
+            bearerAuth(token)
+            setBody(ByteArrayContent(json(1024 * 1024), ContentType.Application.Json))
+        }
+        assertEquals(HttpStatusCode.PayloadTooLarge, import.status)
+        // Bilder dürfen größer sein: hier scheitert erst der Inhalt.
+        val avatar = client.put("/api/creators/Gibi/avatar") {
+            bearerAuth(token)
+            setBody(ByteArray(2 * 1024 * 1024))
+        }
+        assertEquals(HttpStatusCode.BadRequest, avatar.status)
     }
 
     @Test

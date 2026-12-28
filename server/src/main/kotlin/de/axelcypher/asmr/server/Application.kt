@@ -58,7 +58,9 @@ import io.ktor.http.Cookie
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
 import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.plugins.PayloadTooLargeException
 import io.ktor.server.plugins.autohead.AutoHeadResponse
+import io.ktor.server.plugins.bodylimit.RequestBodyLimit
 import io.ktor.server.plugins.calllogging.CallLogging
 import io.ktor.server.plugins.calllogging.processingTimeMillis
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
@@ -161,6 +163,7 @@ fun Application.asmrModule(services: Services) {
     val log = LoggerFactory.getLogger("asmr")
 
     install(ContentNegotiation) { json(ApiJson) }
+    install(RequestBodyLimit) { bodyLimit { call -> maxBodyBytes(call.request.path()) } }
     install(PartialContent)
     install(AutoHeadResponse)
     install(CallLogging) {
@@ -182,7 +185,9 @@ fun Application.asmrModule(services: Services) {
             log.error("Speichern fehlgeschlagen bei {}", call.safePath(), e)
             call.respond(HttpStatusCode.InsufficientStorage, ErrorDto("Speichern auf dem Server fehlgeschlagen"))
         }
+        exception<PayloadTooLargeException> { call, _ -> call.respondTooLarge() }
         exception<BadRequestException> { call, e ->
+            if (generateSequence<Throwable>(e) { it.cause }.any { it is PayloadTooLargeException }) return@exception call.respondTooLarge()
             call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Ungültige Anfrage"))
         }
         exception<Throwable> { call, e ->
@@ -234,6 +239,28 @@ fun Application.asmrModule(services: Services) {
         }
     }
 }
+
+private const val MAX_AUTH_BODY_BYTES = 16L * 1024
+private const val MAX_JSON_BODY_BYTES = 1024L * 1024
+private const val MAX_IMAGE_BODY_BYTES = 20L * 1024 * 1024
+
+/**
+ * Wie groß der Body einer Anfrage sein darf. Ohne Grenze liest Ktor ihn ganz in den Speicher, bei der
+ * Anmeldung sogar von Unbekannten. MCP und Uploads begrenzen sich selbst (Uploads gehen direkt auf die Platte).
+ */
+private fun maxBodyBytes(path: String): Long {
+    val parts = path.split('/').filter { it.isNotEmpty() }
+    return when {
+        parts.firstOrNull() == "mcp" -> Long.MAX_VALUE
+        parts.getOrNull(1) == "auth" -> MAX_AUTH_BODY_BYTES
+        parts.getOrNull(1) == "uploads" && parts.getOrNull(2) != "link" -> Long.MAX_VALUE
+        parts.lastOrNull() in setOf("cover", "avatar", "image") -> MAX_IMAGE_BODY_BYTES
+        else -> MAX_JSON_BODY_BYTES
+    }
+}
+
+private suspend fun ApplicationCall.respondTooLarge() =
+    respond(HttpStatusCode.PayloadTooLarge, ErrorDto("Anfrage zu groß"))
 
 private val LINK_TOKEN = Regex("^(/+api/+(?:links|uploads)/+)(?!link$).+", RegexOption.DOT_MATCHES_ALL)
 

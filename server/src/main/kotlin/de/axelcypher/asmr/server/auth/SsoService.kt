@@ -7,6 +7,7 @@ import de.axelcypher.asmr.server.db.UserRecord
 import de.axelcypher.asmr.server.db.UserStore
 import io.ktor.http.URLBuilder
 import org.slf4j.LoggerFactory
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -32,7 +33,12 @@ class SsoService(
     private data class PendingLogin(val codeVerifier: String, val appChallenge: String, val createdAt: Long, val web: Boolean)
     private data class LoginCode(val userId: Long, val appChallenge: String, val createdAt: Long)
 
-    private val pending = ConcurrentHashMap<String, PendingLogin>()
+    /** Jeder kann eine Anmeldung beginnen: über [MAX_PENDING] fällt die älteste offene heraus. */
+    private val pending = Collections.synchronizedMap(
+        object : LinkedHashMap<String, PendingLogin>() {
+            override fun removeEldestEntry(eldest: Map.Entry<String, PendingLogin>) = size > MAX_PENDING
+        },
+    )
     private val codes = ConcurrentHashMap<String, LoginCode>()
 
     val providerName get() = config.providerName
@@ -130,6 +136,7 @@ class SsoService(
 
     private companion object {
         const val FLOW_TTL_MS = 10 * 60 * 1000L
+        const val MAX_PENDING = 10_000
         const val CODE_TTL_MS = 2 * 60 * 1000L
         val CHALLENGE = Regex("[A-Za-z0-9_-]{43}")
     }
