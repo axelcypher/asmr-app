@@ -22,11 +22,12 @@ COPY --from=deno /deno /usr/local/bin/deno
 RUN install -d -o 1000 -g 1000 /data /media
 COPY build/install/asmr-server /opt/asmr-server
 
+# Die Hälfte des Container-Limits für Java, der Rest für ffmpeg, yt-dlp und gallery-dl.
 ENV ASMR_PORT=8080 \
     ASMR_DATA_DIR=/data \
     ASMR_MEDIA_DIR=/media \
     XDG_CACHE_HOME=/data/.cache \
-    JAVA_OPTS="-XX:MaxRAMPercentage=75 --enable-native-access=ALL-UNNAMED"
+    JAVA_OPTS="-XX:MaxRAMPercentage=50 --enable-native-access=ALL-UNNAMED"
 
 USER 1000:1000
 EXPOSE 8080

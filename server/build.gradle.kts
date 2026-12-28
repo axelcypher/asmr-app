@@ -31,6 +31,7 @@ dependencies {
     implementation(libs.ktor.server.partial.content)
     implementation(libs.ktor.server.auto.head.response)
     implementation(libs.ktor.server.call.logging)
+    implementation(libs.ktor.server.body.limit)
     implementation(libs.ktor.serialization.kotlinx.json)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)
