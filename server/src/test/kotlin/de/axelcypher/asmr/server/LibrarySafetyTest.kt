@@ -2,13 +2,24 @@ package de.axelcypher.asmr.server
 
 import de.axelcypher.asmr.api.CategoryRequest
 import de.axelcypher.asmr.api.FolderAccessDto
+import de.axelcypher.asmr.server.db.Viewer
+import de.axelcypher.asmr.server.library.LibraryScanner
+import de.axelcypher.asmr.server.library.MediaInfo
+import de.axelcypher.asmr.server.library.MediaProbe
+import de.axelcypher.asmr.server.library.Sidecars
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** Was der Scan und die Verwaltung mit der Sammlung auf keinen Fall tun dürfen. */
 class LibrarySafetyTest : LibraryFixture() {
@@ -129,5 +140,81 @@ class LibrarySafetyTest : LibraryFixture() {
 
         assertNull(items.get(secret, viewer(alice)))
         assertNull(items.get(public, viewer(alice)), "die Regel des Namens gilt weiter")
+    }
+
+    @Test
+    fun `import waehrend das nas fehlt loescht die sammlung nicht`() = runBlocking {
+        val alice = user("alice")
+        val (a) = scanned("A/a.mp3", "B/b.mp3")
+        items.setFavorite(alice, a, true)
+
+        Files.move(media, root.resolve("nas"))
+        media.createDirectories()
+        worker(source("vid1", "Neu")).process(imports.create("https://video.example.test/1", alice).id)
+        assertEquals(0, scanner.scan().removed)
+
+        media.toFile().deleteRecursively()
+        Files.move(root.resolve("nas"), media)
+        scanner.scan()
+        assertEquals(true, items.get(a, Viewer(alice))?.isFavorite)
+    }
+
+    @Test
+    fun `nicht lesbare datei wird trotzdem aufgenommen`() = runBlocking {
+        val failing = object : MediaProbe {
+            override fun probe(file: Path) = error("ffprobe fehlt")
+            override fun thumbnail(file: Path, target: Path) = false
+        }
+        file("A/Rain Tapping [abcDEF123].mp4")
+        file("b.mp3")
+        assertEquals(2, LibraryScanner(items, media, root.resolve("covers"), failing, Mutex()).scan().added)
+        val record = items.record(items.idByAudioPath("A/Rain Tapping [abcDEF123].mp4")!!)!!
+        assertEquals("Rain Tapping" to "A", record.title to record.creator)
+        assertNull(record.coverPath)
+    }
+
+    @Test
+    fun `ton und video mit gleichem namen kommen sich nicht in die quere`() = runBlocking {
+        file("A/regen.jpg", "bild")
+        val (audio, video) = scanned("A/regen.mp3", "A/regen.mp4")
+        items.updateMetadata(video, "Mit Bild", null, mapOf("Rain" to 9))
+        scanner.saveMetadata(video)
+        scanner.scan()
+        assertEquals("regen", items.record(audio)?.title, "nur das Video wurde umbenannt")
+
+        scanner.delete(audio)
+        assertTrue(media.resolve("A/regen.jpg").exists(), "das Bild gehört auch zum Video")
+        assertEquals("Mit Bild", Sidecars.read(media.resolve("A/regen.mp4"))?.title)
+    }
+
+    @Test
+    fun `halb kopierte datei wird spaeter vollstaendig gelesen`() = runBlocking {
+        val path = file("A/regen.mp4", "halb")
+        val probe = object : MediaProbe {
+            override fun probe(file: Path) = MediaInfo(1834.0, "Regen am Fenster", "Creator A", null).takeIf { file.readText() == "ganz" }
+            override fun thumbnail(file: Path, target: Path) = false
+        }
+        val scanner = LibraryScanner(items, media, root.resolve("covers"), probe, Mutex())
+        scanner.scan()
+        path.writeText("ganz")
+        scanner.scan()
+        val item = items.get(items.idByAudioPath("A/regen.mp4")!!, Viewer(user("alice")))!!
+        assertEquals(1834.0 to "Regen am Fenster", item.durationSeconds to item.title)
+    }
+
+    @Test
+    fun `eigene metadaten-datei wandert mit und gilt auch ohne zwilling weiter`() = runBlocking {
+        val (audio, video) = scanned("A/regen.mp3", "A/regen.mp4")
+        items.updateMetadata(audio, "Nur Ton", null, null)
+        scanner.saveMetadata(audio)
+        scanner.move(audio, "B")
+        assertTrue(media.resolve("B/regen.mp3.asmr.json").exists())
+        items.updateMetadata(audio, "Neuer Titel", null, null)
+        scanner.saveMetadata(audio)
+        scanner.scan()
+        assertEquals("Neuer Titel" to "regen", items.record(audio)?.title to items.record(video)?.title)
+
+        scanner.delete(audio)
+        assertEquals(emptyList(), media.resolve("B").toFile().list()!!.toList())
     }
 }

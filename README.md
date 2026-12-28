@@ -36,6 +36,7 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   Weboberfläche oder per `PUT /api/items/{id}/cover` (Bild im Body).
 - **Metadaten-Datei:** Titel, Creator und Bewertung stehen in `<name>.asmr.json` neben dem Track.
   Die App ändert nur diese Datei, nie den Dateinamen; der Scan liest sie, auch nach Datenbankverlust.
+  Liegen `regen.mp3` und `regen.mp4` nebeneinander, bekommt jede ihre eigene (`regen.mp3.asmr.json`).
 - **Bewertungsmatrix:** pro Track Stärke 0–10 je Trigger (Kisses, Talking, Licking, Scratching …);
   angezeigt werden nur Trigger über 0. Erkannte Trigger starten bei 5.
 - **Beschneiden:** Admins markieren in der Weboberfläche (Track → Beschneiden) oder per MCP Teile, die der Player

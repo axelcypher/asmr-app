@@ -2,6 +2,7 @@ package de.axelcypher.asmr.server
 
 import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportStatus
+import de.axelcypher.asmr.server.db.Viewer
 import de.axelcypher.asmr.server.imports.DownloadException
 import de.axelcypher.asmr.server.imports.Downloader
 import de.axelcypher.asmr.server.imports.YtDlpDownloader
@@ -116,5 +117,29 @@ class ImportTest : LibraryFixture() {
         assertEquals(ImportStatus.FAILED to "Livestreams lassen sich nicht importieren, erst die Aufzeichnung danach", job.status to job.error)
         val arguments = root.resolve("argumente").readLines()
         assertEquals("!is_live", arguments[arguments.indexOf("--match-filters") + 1])
+    }
+
+    @Test
+    fun `erneuter import nach einer neuen datenbank laesst titel und bewertung stehen`() = runBlocking {
+        // Der Scan baut die Bibliothek aus den Dateien wieder auf, weiß aber nicht, woher sie kamen.
+        items.delete(import(source("vid1", "Regen")).itemId!!)
+        scanner.scan()
+        val (id) = items.audioPathsById().single()
+        items.updateMetadata(id, "Mein Titel", null, mapOf("Fire" to 9))
+        scanner.saveMetadata(id)
+
+        val again = import(source("vid1", "Regen"))
+        scanner.scan()
+        assertEquals("Mein Titel" to mapOf("Fire" to 9), items.record(id)?.let { it.title to it.levels })
+        assertEquals(null to id, again.error to again.itemId)
+    }
+
+    @Test
+    fun `kanalname mit klammeraffe`() = runBlocking {
+        scanned("Creator A/a.mp3")
+        val job = import(source("vid1", "Regen", uploader = "@creator"))
+        items.setFavorite(alice, job.itemId!!, true)
+        scanner.scan()
+        assertEquals(true, items.get(job.itemId!!, Viewer(alice))?.isFavorite)
     }
 }

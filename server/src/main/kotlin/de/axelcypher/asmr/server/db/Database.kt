@@ -46,7 +46,12 @@ class Database private constructor(private val connection: Connection) {
                 it.execute("PRAGMA journal_mode = WAL")
                 it.execute("PRAGMA busy_timeout = 5000")
             }
-            migrate(connection)
+            try {
+                migrate(connection)
+            } catch (e: Throwable) {
+                connection.close()
+                throw e
+            }
             return Database(connection)
         }
 
@@ -216,6 +221,11 @@ class Database private constructor(private val connection: Connection) {
             """
             ALTER TABLE items ADD COLUMN skips TEXT NOT NULL DEFAULT '[]';
             ALTER TABLE items ADD COLUMN skipped_seconds REAL NOT NULL DEFAULT 0
+            """,
+            // Höchste Nummer eines gelöschten Tracks, siehe ItemStore.add.
+            """
+            CREATE TABLE last_item_id (id INTEGER NOT NULL);
+            INSERT INTO last_item_id (id) VALUES (0)
             """,
         )
     }

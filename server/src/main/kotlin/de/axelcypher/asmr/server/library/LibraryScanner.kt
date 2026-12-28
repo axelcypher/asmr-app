@@ -31,6 +31,7 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.FileTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.createDirectories
@@ -84,6 +85,9 @@ class LibraryScanner(
 
     /** Zuletzt gesehenes Änderungsdatum je Cover: von Hand ersetzte Bilder behalten ihren Pfad. */
     private val coverTimes = ConcurrentHashMap<String, Long>()
+
+    /** Änderungsdatum und Größe je Datei, als ihre Angaben zuletzt gelesen wurden. */
+    private val mediaStamps = ConcurrentHashMap<String, Pair<FileTime, Long>>()
 
     fun imagesChanged() {
         imageStamp.updateAndGet { maxOf(it + 1, System.currentTimeMillis()) }
@@ -261,7 +265,7 @@ class LibraryScanner(
         val name = audio.nameWithoutExtension
         // Auf dem NAS umbenannt oder NAS nicht da: das Bild fände seinen Track nicht wieder.
         if (!withContext(Dispatchers.IO) { audio.isRegularFile() }) throw LibraryException("Die Datei liegt nicht mehr dort, bitte erst scannen")
-        if (hasTwin(audio)) throw LibraryException("Eine zweite Datei heißt auch $name und würde das Bild mitbenutzen")
+        if (Sidecars.hasTwin(audio)) throw LibraryException("Eine zweite Datei heißt auch $name und würde das Bild mitbenutzen")
         if (name.lowercase() in FOLDER_COVER_NAMES) throw LibraryException("Ein Bild namens $name gilt für den ganzen Ordner")
         withContext(Dispatchers.IO) {
             val target = audio.resolveSibling("$name.jpg")
@@ -284,20 +288,17 @@ class LibraryScanner(
         imagesChanged()
     }
 
-    /** Eine zweite Mediendatei gleichen Namens (`regen.mp3` und `regen.wav`, von Hand aufs NAS gelegt). */
-    private fun hasTwin(audio: Path) =
-        MEDIA_EXTENSIONS.any { it != audio.extension.lowercase() && audio.resolveSibling("${audio.nameWithoutExtension}.$it").exists() }
-
     private fun ownImages(audio: Path) =
         IMAGE_EXTENSIONS.map { audio.resolveSibling("${audio.nameWithoutExtension}.$it") }.filter { it.isRegularFile() }
 
     /**
-     * Bilder und Metadaten-Datei, die nur zu [audio] gehören; leer, wenn eine zweite Mediendatei
-     * gleichen Namens sie mitbenutzt.
+     * Bilder und Metadaten-Datei, die nur zu [audio] gehören; was eine zweite Mediendatei gleichen
+     * Namens mitbenutzt, gehört nicht dazu.
      */
     private fun companions(audio: Path): List<Path> {
-        if (hasTwin(audio)) return emptyList()
         return buildList {
+            Sidecars.ownPathFor(audio).takeIf { it.isRegularFile() }?.let(::add)
+            if (Sidecars.hasTwin(audio)) return@buildList
             addAll(ownImages(audio))
             Sidecars.pathFor(audio).takeIf { it.isRegularFile() }?.let(::add)
         }
@@ -354,6 +355,7 @@ class LibraryScanner(
         val name = target.nameWithoutExtension
         val taken = storing { dir.listDirectoryEntries() }.firstOrNull {
             it.name.equals(Sidecars.pathFor(target).name, ignoreCase = true) ||
+                it.name.equals(Sidecars.ownPathFor(target).name, ignoreCase = true) ||
                 it.nameWithoutExtension.equals(name, ignoreCase = true) &&
                 it.extension.lowercase().let { ext -> ext in MEDIA_EXTENSIONS || ext in IMAGE_EXTENSIONS }
         }
@@ -378,7 +380,10 @@ class LibraryScanner(
                     Files.move(source, temp, StandardCopyOption.REPLACE_EXISTING)
                 }
             }
-            return libraryLock.withLock { addPrepared(temp, target, request) }
+            return libraryLock.withLock {
+                if (mediaMissing(items, mediaDir)) throw LibraryException(MEDIA_MISSING)
+                addPrepared(temp, target, request)
+            }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { runCatching { Files.deleteIfExists(temp) } }
         }
@@ -416,7 +421,7 @@ class LibraryScanner(
 
     /** Datei- oder Ordnername ohne Sonderzeichen, den der Scan nicht als versteckt übergeht. */
     private fun visibleName(name: String): String =
-        ImportWorker.safeName(name).let { if (isIgnored(it)) "_$it" else it }.let {
+        ImportWorker.visibleName(name).let {
             // Dateisysteme begrenzen Namen auf 255 Bytes, Endungen wie .asmr.json.tmp kommen noch dazu.
             var short = it
             while (short.toByteArray().size > 200) short = short.dropLast(if (short.last().isLowSurrogate()) 2 else 1)
@@ -488,10 +493,28 @@ class LibraryScanner(
         return updated
     }
 
-    private suspend fun syncTrack(record: ItemRecord): Boolean {
+    /** Der Scan kann eine Datei mitten im Kopieren erwischt haben: ohne Länge noch einmal lesen, sobald sie sich ändert. */
+    private suspend fun readAgain(record: ItemRecord): Boolean {
+        val file = mediaDir.resolve(record.audioPath)
+        val now = withContext(Dispatchers.IO) { runCatching { stamp(file) }.getOrNull() } ?: return false
+        if (mediaStamps[record.audioPath] == now) return false
+        val fresh = describe(file, record.audioPath)
+        items.setDuration(record.id, fresh.durationSeconds ?: return false)
+        // Gibt es eine Metadaten-Datei, sind Titel und Co. schon richtig.
+        if (withContext(Dispatchers.IO) { Sidecars.read(file) } == null) {
+            items.updateMetadata(record.id, fresh.title, fresh.creator, fresh.levels, fresh.description)
+        }
+        return true
+    }
+
+    private fun stamp(file: Path) = Files.getLastModifiedTime(file) to Files.size(file)
+
+    private suspend fun syncTrack(known: ItemRecord): Boolean {
+        val reread = known.durationSeconds == null && readAgain(known)
+        val record = if (reread) items.record(known.id)!! else known
         val file = mediaDir.resolve(record.audioPath)
         val (cover, sidecar) = withContext(Dispatchers.IO) { findCover(file) to Sidecars.read(file) }
-        var changed = false
+        var changed = reread
         if (cover != record.coverPath) {
             items.setCover(record.id, cover)
             imagesChanged()
@@ -539,7 +562,9 @@ class LibraryScanner(
         }
     }
 
+    /** Liest die Angaben einer Datei; [mediaStamps] merkt sich den Stand davor, sie könnte noch kopiert werden. */
     private suspend fun describe(file: Path, relative: String): NewItem {
+        withContext(Dispatchers.IO) { runCatching { mediaStamps[relative] = stamp(file) } }
         val (info, sidecar) = withContext(Dispatchers.IO) {
             runCatching { probe.probe(file) }.getOrNull() to Sidecars.read(file)
         }
@@ -613,6 +638,14 @@ class LibraryScanner(
         fun cleanTitle(fileName: String): String =
             fileName.replace(TRAILING_ID, "").replace('_', ' ').trim().ifEmpty { fileName }
     }
+}
+
+internal const val MEDIA_MISSING = "Im Medienordner fehlen alle bekannten Tracks. Ist das NAS verbunden?"
+
+/** Vermutlich ist das NAS nicht da. Eine neue Datei ließe es so aussehen, als wäre alles andere gelöscht. */
+internal suspend fun mediaMissing(items: ItemStore, mediaDir: Path): Boolean {
+    val known = items.audioPaths()
+    return known.isNotEmpty() && withContext(Dispatchers.IO) { known.none { mediaDir.resolve(it).exists() } }
 }
 
 fun isVideo(path: String) = path.substringAfterLast('.', "").lowercase() in LibraryScanner.VIDEO_EXTENSIONS

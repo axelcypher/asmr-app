@@ -6,7 +6,10 @@ import kotlinx.serialization.Serializable
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import kotlin.io.path.exists
+import kotlin.io.path.extension
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.name
 import kotlin.io.path.nameWithoutExtension
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -36,15 +39,24 @@ object Sidecars {
 
     fun pathFor(audio: Path): Path = audio.resolveSibling(audio.nameWithoutExtension + SUFFIX)
 
+    /** Liegen zwei Mediendateien gleichen Namens nebeneinander, bekommt jede ihre eigene Datei (`regen.mp3.asmr.json`). */
+    fun ownPathFor(audio: Path): Path = audio.resolveSibling(audio.name + SUFFIX)
+
+    /** Eine zweite Mediendatei gleichen Namens (`regen.mp3` und `regen.wav`, von Hand aufs NAS gelegt). */
+    fun hasTwin(audio: Path): Boolean = LibraryScanner.MEDIA_EXTENSIONS.any {
+        it != audio.extension.lowercase() && audio.resolveSibling("${audio.nameWithoutExtension}.$it").exists()
+    }
+
     fun read(audio: Path): SidecarMetadata? {
-        val file = pathFor(audio)
+        val file = ownPathFor(audio).takeIf { it.isRegularFile() } ?: pathFor(audio)
         if (!file.isRegularFile()) return null
         return runCatching { ApiJson.decodeFromString<SidecarMetadata>(file.readText()) }.getOrNull()
     }
 
     /** Schreibt über eine Temp-Datei, damit ein Abbruch keine halbe Datei auf dem NAS hinterlässt. */
     fun write(audio: Path, metadata: SidecarMetadata) {
-        val target = pathFor(audio)
+        val own = ownPathFor(audio)
+        val target = if (own.isRegularFile() || hasTwin(audio)) own else pathFor(audio)
         val temp = target.resolveSibling(target.fileName.toString() + ".tmp")
         temp.writeText(PRETTY.encodeToString(SidecarMetadata.serializer(), metadata))
         Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)

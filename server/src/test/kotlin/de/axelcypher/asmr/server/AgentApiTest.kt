@@ -18,6 +18,7 @@ import de.axelcypher.asmr.server.db.ItemStore
 import de.axelcypher.asmr.server.db.PlaylistStore
 import de.axelcypher.asmr.server.db.TriggerCatalogStore
 import de.axelcypher.asmr.server.db.UserStore
+import de.axelcypher.asmr.server.db.update
 import de.axelcypher.asmr.server.imports.Download
 import de.axelcypher.asmr.server.imports.Downloader
 import de.axelcypher.asmr.server.imports.Downloads
@@ -751,6 +752,8 @@ class AgentApiTest {
         items.delete(old)
         delay(5)
         media.resolve("x.mp3").toFile().delete()
+        // Ältere Versionen vergaben Nummern neu; auch dann darf der Link nicht weitergelten.
+        db.tx { update("UPDATE last_item_id SET id = 0") }
         assertEquals(old, api.scanned("y.mp3"))
         assertEquals(HttpStatusCode.NotFound, api.http.get(link).status)
 

@@ -73,7 +73,12 @@ class LoginViewModel(
     fun login() {
         val current = _state.value
         if (!current.canLogin) return
-        run { sessionStore.save(client.login(current.serverUrl, current.username, current.password)) }
+        run {
+            val session = client.login(current.serverUrl, current.username, current.password)
+            // Das ViewModel lebt weiter: nach dem Abmelden darf die Maske nicht mehr ausgefüllt sein.
+            _state.update { it.copy(username = "", password = "") }
+            sessionStore.save(session)
+        }
     }
 
     fun startSso() {

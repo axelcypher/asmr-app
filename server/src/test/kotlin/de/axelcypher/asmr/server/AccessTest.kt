@@ -1,9 +1,12 @@
 package de.axelcypher.asmr.server
 
 import de.axelcypher.asmr.api.ChangePasswordRequest
+import de.axelcypher.asmr.api.FolderAccessDto
+import de.axelcypher.asmr.api.ImportRequest
 import de.axelcypher.asmr.api.LoginRequest
 import de.axelcypher.asmr.api.UpdateUserRequest
 import io.ktor.client.HttpClient
+import io.ktor.client.call.body
 import io.ktor.http.HttpStatusCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -53,5 +56,25 @@ class AccessTest : LibraryFixture() {
         val otherAdmin = users.createSession(chef)
         client.call("PATCH", "/api/users/$chef", admin, UpdateUserRequest(password = "neues-chef-passwort"))
         assertEquals(listOf(true, false), listOf(alive(admin), alive(otherAdmin)))
+    }
+
+    @Test
+    fun `andere schreibweise des pfads umgeht die sperre nicht`() = api { client ->
+        file("Serien/Nacht/cover.jpg", "geheim")
+        scanned("Serien/Nacht/regen.mp3")
+        folderAccess.set(FolderAccessDto("Serien/Nacht"))
+        val token = users.createSession(user("alice"))
+        for (path in listOf("Serien/Nacht", "Serien//Nacht", "Serien\\Nacht", "Serien/./Nacht", "Serien/Nacht/.", "Serien/x/../Nacht", "/Serien/Nacht/")) {
+            val response = client.call("GET", "/api/folders/cover", token) { url.parameters.append("path", path) }
+            assertEquals(HttpStatusCode.NotFound, response.status, path)
+        }
+    }
+
+    @Test
+    fun `import weist unvollstaendige adressen sofort ab`() = api { client ->
+        val token = users.createSession(user("alice"))
+        for (url in listOf("", "regen", "/etc/passwd", "-J", "http://")) {
+            assertEquals(HttpStatusCode.BadRequest, client.call("POST", "/api/imports", token, ImportRequest(url)).status, url)
+        }
     }
 }

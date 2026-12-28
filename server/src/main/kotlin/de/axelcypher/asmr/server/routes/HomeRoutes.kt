@@ -272,7 +272,9 @@ private suspend fun io.ktor.server.routing.RoutingContext.setCategoryItem(servic
     call.requireAdmin()
     val id = call.longParameter("id")
     services.categories.get(id) ?: throw ApiException(HttpStatusCode.NotFound, "Kategorie $id nicht gefunden")
-    services.categories.setItem(id, call.longParameter("itemId"), member)
+    val itemId = call.longParameter("itemId")
+    if (member) services.items.record(itemId) ?: notFound()
+    services.categories.setItem(id, itemId, member)
     call.respond(HttpStatusCode.NoContent)
 }
 

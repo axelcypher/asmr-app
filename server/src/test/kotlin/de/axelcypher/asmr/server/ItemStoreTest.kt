@@ -5,6 +5,7 @@ import de.axelcypher.asmr.server.db.Viewer
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -52,5 +53,13 @@ class ItemStoreTest : LibraryFixture() {
         assertEquals(next, carl, "SQLite vergibt die Nummer neu")
         assertEquals(emptyList(), items.inFolder(viewer(carl), ""))
         assertEquals(listOf(FolderAccessDto("Nacht", userIds = listOf(99))), folderAccess.rules())
+    }
+
+    @Test
+    fun `nummer eines geloeschten tracks wird nicht neu vergeben`() = runBlocking {
+        // Die App legt Offline-Dateien und Cover unter der Nummer ab.
+        val wrong = item("falsch.mp3")
+        items.delete(wrong)
+        assertNotEquals(wrong, item("richtig.mp3"))
     }
 }

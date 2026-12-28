@@ -83,11 +83,13 @@ fun folderOf(audioPath: String) = audioPath.substringBeforeLast('/', missingDeli
 
 class ItemStore(private val db: Database, private val now: () -> Long = System::currentTimeMillis) {
 
+    /** Nummern gelöschter Tracks vergibt der Server nicht neu: die App legt Downloads und Bilder darunter ab. */
     suspend fun add(item: NewItem): Long = db.tx {
         val id = insert(
-            """INSERT INTO items (title, creator, duration_seconds, audio_path, cover_path, description,
+            """INSERT INTO items (id, title, creator, duration_seconds, audio_path, cover_path, description,
                                   source_url, source_key, added_at, is_ambient, is_rated)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (1 + MAX((SELECT COALESCE(MAX(id), 0) FROM items), (SELECT COALESCE(MAX(id), 0) FROM last_item_id)),
+                       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             item.title, item.creator, item.durationSeconds, item.audioPath, item.coverPath, item.description,
             item.sourceUrl, item.sourceKey, now(), item.ambient, item.rated,
         )
@@ -218,6 +220,9 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         setLevels(id, levelsOf(id).filterKeys { it.lowercase() !in names } + changes)
     }
 
+    suspend fun setDuration(id: Long, seconds: Double) =
+        db.tx { update("UPDATE items SET duration_seconds = ? WHERE id = ?", seconds, id) }
+
     suspend fun setSourceKey(id: Long, sourceKey: String) =
         db.tx { update("UPDATE items SET source_key = ? WHERE id = ?", sourceKey, id) }
 
@@ -334,6 +339,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         val files = queryOne("SELECT audio_path, cover_path FROM items WHERE id = ?", id) {
             ItemFiles(it.getString("audio_path"), it.getString("cover_path"))
         }
+        if (files != null) update("UPDATE last_item_id SET id = MAX(id, ?)", id)
         update("DELETE FROM items WHERE id = ?", id)
         files
     }

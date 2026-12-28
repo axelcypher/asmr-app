@@ -16,6 +16,9 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 
+/** Ktors [Url] setzt bei fehlendem Rechnernamen `localhost` ein. */
+private val HTTP_ADDRESS = Regex("^https?://[^/?#\\s]+", RegexOption.IGNORE_CASE)
+
 fun Route.importRoutes(services: Services) = route("/imports") {
     get { call.respond(services.imports.recent()) }
 
@@ -30,7 +33,7 @@ fun Route.importRoutes(services: Services) = route("/imports") {
         val url = call.receive<ImportRequest>().url.trim()
         // Nur http(s): yt-dlp würde sonst auch lokale Dateipfade annehmen.
         val parsed = runCatching { Url(url) }.getOrNull()
-        if (parsed == null || parsed.protocol !in setOf(URLProtocol.HTTP, URLProtocol.HTTPS) || parsed.host.isEmpty()) {
+        if (parsed == null || parsed.protocol !in setOf(URLProtocol.HTTP, URLProtocol.HTTPS) || !HTTP_ADDRESS.containsMatchIn(url)) {
             throw ApiException(HttpStatusCode.BadRequest, "Bitte eine http(s)-URL angeben")
         }
         services.sources.refusal(url, call.currentUser().isAdmin)?.let { throw ApiException(HttpStatusCode.Forbidden, it) }
