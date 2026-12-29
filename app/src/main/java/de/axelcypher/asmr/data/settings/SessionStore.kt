@@ -4,6 +4,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import de.axelcypher.asmr.data.api.isSecureServerUrl
+import de.axelcypher.asmr.data.api.normalizeServerUrl
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -20,7 +22,10 @@ class SessionStore(private val dataStore: DataStore<Preferences>) {
         val serverUrl = prefs[SERVER_URL] ?: return@map null
         val token = prefs[TOKEN] ?: return@map null
         // Ältere Logins konnten "Https://…" gespeichert haben, siehe normalizeServerUrl.
-        Session(de.axelcypher.asmr.data.api.normalizeServerUrl(serverUrl), prefs[USERNAME].orEmpty(), token)
+        val url = normalizeServerUrl(serverUrl)
+        // Früher ging auch http. So eine Anmeldung gilt nicht mehr, die Maske nennt den Grund.
+        if (!isSecureServerUrl(url)) return@map null
+        Session(url, prefs[USERNAME].orEmpty(), token)
     }
 
     /** Zuletzt verwendete Server-URL, bleibt auch nach dem Abmelden erhalten. */

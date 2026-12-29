@@ -1,18 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Klartext-HTTP erlaubt, damit der ABS-Server im Heimnetz ohne TLS erreichbar ist. -->
+<!-- Nur TLS mit den Zertifikaten des Systems: Passwort, Token und Medien gehen nie im Klartext hinaus, und ein
+     selbst installiertes Zertifikat kann nicht mitlesen. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
-            <certificates src="user" />
         </trust-anchors>
     </base-config>
-    <!-- Hier meldet man sich mit Passwort an: nur TLS mit den Zertifikaten des Systems. -->
-    <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="true">patreon.com</domain>
-        <domain includeSubdomains="true">fansly.com</domain>
-        <trust-anchors>
-            <certificates src="system" />
-        </trust-anchors>
-    </domain-config>
 </network-security-config>
