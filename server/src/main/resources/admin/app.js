@@ -1196,7 +1196,7 @@ async function creatorPanel(panel, name, after) {
   clear(panel, h('div', { class: 'card stack' },
     h('div', { class: 'row' },
       creator.hasAvatar ? h('img', { class: 'avatar', src: `/api/creators/${enc(name)}/avatar?t=${Date.now()}` }) : h('div', { class: 'avatar' }),
-      h('div', {}, h('h2', {}, name), creator.links.map((l) => h('a', { href: l.url, target: '_blank', rel: 'noreferrer', class: 'chip on', style: { textDecoration: 'none' } }, l.label)))),
+      h('div', {}, h('h2', {}, name), creator.links.filter((l) => /^https?:/i.test(l.url)).map((l) => h('a', { href: l.url, target: '_blank', rel: 'noreferrer', class: 'chip on', style: { textDecoration: 'none' } }, l.label)))),
     h('label', { class: 'check' }, h('input', {
       type: 'checkbox', checked: creator.isCreator,
       onchange: async (e) => { if (await run(() => api(`/creators/${enc(name)}/marked`, { method: e.target.checked ? 'PUT' : 'DELETE' }), 'Gespeichert') !== undefined) after(); },
@@ -1324,6 +1324,7 @@ async function renderUsers(el) {
           u.id === state.me.id ? h('span', { class: 'muted small' }, 'du') : [
           h('button', { onclick: () => update(u, { isAdmin: !u.isAdmin }, u.isAdmin ? 'Admin-Rolle entfernt' : 'Zum Admin gemacht') }, u.isAdmin ? 'Admin entfernen' : 'Zum Admin'),
           h('button', { onclick: () => { const pw = prompt(`Neues Passwort für ${u.username} (min. 10 Zeichen):`); if (pw) update(u, { password: pw }, 'Passwort gesetzt'); } }, 'Passwort setzen'),
+          h('button', { onclick: () => { if (confirm(`${u.username} auf allen Geräten abmelden?`)) run(() => api(`/users/${u.id}/sessions`, { method: 'DELETE' }), 'Überall abgemeldet'); } }, 'Überall abmelden'),
           h('button', { class: 'danger', onclick: async () => { if (confirm(`Konto ${u.username} samt Favoriten und Playlists löschen?`) && await run(() => api(`/users/${u.id}`, { method: 'DELETE' }), 'Gelöscht') !== undefined) renderUsers(el); } }, 'Löschen')])),
       ))))),
     h('form', { class: 'card stack', style: { marginTop: '16px' }, onsubmit: create },
@@ -1376,11 +1377,14 @@ async function renderImports(el) {
     importForm(() => renderImports(el)),
     sources && sourcesBox(sources, () => renderImports(el)),
     h('div', { class: 'card import-list', style: { marginTop: '16px' } }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'URL'), h('th', {}, 'Status'), h('th', {}, 'Gestartet'))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'URL'), h('th', {}, 'Status'), h('th', {}, 'Gestartet'), h('th', {}))),
       h('tbody', {}, jobs.map((j) => h('tr', {},
         h('td', { class: 'small' }, h('a', { href: j.url, target: '_blank', rel: 'noreferrer' }, j.url)),
         h('td', { class: j.status === 'FAILED' ? 'small' : '' }, label[j.status], j.error && h('div', { class: 'small', style: j.status === 'FAILED' ? { color: 'var(--danger)' } : {} }, j.error)),
-        h('td', { class: 'muted small' }, new Date(j.createdAt).toLocaleString('de-DE'))))))),
+        h('td', { class: 'muted small' }, new Date(j.createdAt).toLocaleString('de-DE')),
+        h('td', {}, (j.status === 'QUEUED' || j.status === 'RUNNING') && h('button', {
+          onclick: async () => { await run(() => api(`/imports/${j.id}`, { method: 'DELETE' }), 'Import abgebrochen'); renderImports(el); },
+        }, 'Abbrechen'))))))),
   );
   if (jobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) {
     setTimeout(() => { if (location.hash.startsWith('#/imports')) renderImports(el); }, 3000);

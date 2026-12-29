@@ -21,6 +21,11 @@ class ImportStore(private val db: Database, private val now: () -> Long = System
         queryOne("SELECT u.is_admin FROM import_jobs j JOIN users u ON u.id = j.requested_by WHERE j.id = ?", id) { it.getInt(1) != 0 } ?: false
     }
 
+    /** Wie viele Importe von [userId] noch warten oder laufen. */
+    suspend fun openCount(userId: Long): Int = db.tx {
+        queryOne("SELECT COUNT(*) FROM import_jobs WHERE requested_by = ? AND $IS_OPEN", userId) { it.getInt(1) }!!
+    }
+
     /** Der Auftrag, sofern ihn [userId] gestartet hat. */
     suspend fun getOwn(id: Long, userId: Long): ImportJobDto? =
         db.tx { queryOne("SELECT * FROM import_jobs WHERE id = ? AND requested_by = ?", id, userId) { it.toJob() } }
@@ -41,11 +46,28 @@ class ImportStore(private val db: Database, private val now: () -> Long = System
     }
 
     /** Jobs, die beim letzten Herunterfahren noch offen waren. */
-    suspend fun unfinished(): List<ImportJobDto> = db.tx {
-        query(
-            "SELECT * FROM import_jobs WHERE status IN (?, ?) ORDER BY id",
-            ImportStatus.QUEUED.name, ImportStatus.RUNNING.name,
-        ) { it.toJob() }
+    suspend fun unfinished(): List<ImportJobDto> =
+        db.tx { query("SELECT * FROM import_jobs WHERE $IS_OPEN ORDER BY id") { it.toJob() } }
+
+    /** Beginnt den Job; false, wenn er inzwischen abgebrochen wurde. */
+    suspend fun begin(id: Long): Boolean = db.tx {
+        update(
+            "UPDATE import_jobs SET status = 'RUNNING', error = NULL, attempts = attempts + 1, updated_at = ? WHERE id = ? AND $IS_OPEN",
+            now(), id,
+        ) > 0
+    }
+
+    /** Beendet einen offenen Job als gescheitert; false, wenn er schon zu Ende ist. */
+    suspend fun abort(id: Long, reason: String): Boolean = db.tx {
+        update("UPDATE import_jobs SET status = 'FAILED', error = ?, updated_at = ? WHERE id = ? AND $IS_OPEN", reason, now(), id) > 0
+    }
+
+    /** Gibt Jobs auf, bei denen der Server schon [attempts]-mal mittendrin beendet wurde. */
+    suspend fun abortInterrupted(attempts: Int, reason: String): Int = db.tx {
+        update(
+            "UPDATE import_jobs SET status = 'FAILED', error = ?, updated_at = ? WHERE status = 'RUNNING' AND attempts >= ?",
+            reason, now(), attempts,
+        )
     }
 
     suspend fun setStatus(id: Long, status: ImportStatus, itemId: Long? = null, error: String? = null) = db.tx {
@@ -64,4 +86,8 @@ class ImportStore(private val db: Database, private val now: () -> Long = System
         createdAt = getLong("created_at"),
         updatedAt = getLong("updated_at"),
     )
+
+    private companion object {
+        const val IS_OPEN = "status IN ('QUEUED', 'RUNNING')"
+    }
 }

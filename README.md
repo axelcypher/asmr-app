@@ -20,13 +20,14 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   Authentik). Session-Tokens werden nur gehasht gespeichert und laufen nach 180 Tagen ohne
   Nutzung ab. Ein neues Passwort meldet alle anderen Geräte des Kontos ab.
 - **Erster Start:** ohne Konten legt der Server `admin` mit Zufallspasswort an und schreibt das
-  Passwort einmalig ins Log.
+  Passwort in `admin-password.txt` im Datenordner. Nach der ersten Anmeldung ändern und die Datei löschen.
 - **Bibliothek:** Titel, Creator, Länge, Trigger-Tags, Cover; Suche, Filter nach mehreren Tags,
   Creator und Favoriten, Sortierung nach Titel, Datum oder zufällig.
 - **Streaming:** `GET /api/items/{id}/audio` mit Range-Requests (Spulen in Media3, Downloads).
 - **Import:** `POST /api/imports` mit einer URL; yt-dlp lädt Audio (ohne Neukodierung), Cover und
   Metadaten. Trigger-Tags werden aus Titel und Beschreibung abgeleitet. Doppelte Quellen werden
-  erkannt.
+  erkannt. Adressen im Heimnetz lehnt der Server ab. Normale Konten sehen nur ihre eigenen Importe und dürfen
+  höchstens 20 zugleich warten lassen; abbrechen geht in der Weboberfläche oder per `DELETE /api/imports/{id}`.
 - **Speicher:** Audiodateien und Cover auf dem NAS (`/media`, NFS), Datenbank in `/data`.
 - **Ordner:** Die Bibliothek spiegelt die Ordnerstruktur auf dem NAS (z.B. ein Ordner pro Creator);
   Admins legen Ordner an und verschieben Tracks. Neue Dateien findet ein Scan (beim Start, alle 30 min,
@@ -160,7 +161,8 @@ Im Provider (Authentik) als Redirect-URI eintragen: `https://<host>/api/auth/sso
 | `ASMR_GALLERYDL` | Pfad zu gallery-dl | `gallery-dl` |
 | `ASMR_AGENT_API_KEY` | Schlüssel für Agenten, mindestens 32 Zeichen; leer schaltet den Zugang ab. Auch als Datei über `ASMR_AGENT_API_KEY_FILE` | – |
 | `ASMR_AGENT_USER` | Konto, als das der Schlüssel handelt; fehlt es, legt der Server es als Admin ohne Passwort an | `agent` |
-| `ASMR_MAX_UPLOAD_MB` | größte Datei beim Hochladen | `2048` |
+| `ASMR_SCAN_INTERVAL_MINUTES` | wie oft der Medienordner nach neuen Dateien durchsucht wird | `30` |
+| `ASMR_MAX_UPLOAD_MB` | größte Datei beim Hochladen und beim Import per yt-dlp | `2048` |
 | `ASMR_PASSWORD_LOGIN` | `false` schaltet die Anmeldung mit Benutzername und Passwort ab, nur mit eingerichtetem SSO | `true` |
 | `ASMR_OIDC_CLIENT_ID` | aktiviert SSO | – |
 | `ASMR_OIDC_CLIENT_SECRET` | leer bei Public Client | – |
@@ -177,10 +179,13 @@ Im Provider (Authentik) als Redirect-URI eintragen: `https://<host>/api/auth/sso
 Die Workflow-Datei `.github/workflows/server.yml` testet den Server, baut das Image
 `ghcr.io/axelcypher/asmr-server` und setzt den neuen `sha-…`-Tag in
 `axelcypher/gitops-homelab` (`apps/docker/asmr-server/prod.env`). Komodo deployt von dort per
-Resource Sync auf `vm-docker-01`. Dafür braucht das Repo das Secret `GITOPS_DEPLOY_TOKEN`
-(Schreibrecht auf gitops-homelab).
+Resource Sync auf `vm-docker-01`. Dafür braucht das Repo die Secrets `DEPLOY_APP_ID` und
+`DEPLOY_APP_PRIVATE_KEY` einer GitHub-App mit Schreibrecht auf gitops-homelab; ohne sie warnt der Workflow
+nur und deployt nicht.
 
-## App-Features (geplant)
+## App-Features
+
+Teils umgesetzt, teils geplant.
 
 ### Bibliothek
 
@@ -227,8 +232,8 @@ Resource Sync auf `vm-docker-01`. Dafür braucht das Repo das Secret `GITOPS_DEP
 2. Streaming mit Media3 inkl. Lockscreen ✔
 3. Sleep-Timer mit Fade-Out ✔
 4. Loop + Shuffle ✔
-5. Tag-Filter
-6. Offline-Downloads
+5. Tag-Filter ✔
+6. Offline-Downloads ✔
 
 ## Offene Fragen
 

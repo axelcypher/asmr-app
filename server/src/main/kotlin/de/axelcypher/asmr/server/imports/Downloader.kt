@@ -1,7 +1,12 @@
 package de.axelcypher.asmr.server.imports
 
 import de.axelcypher.asmr.api.ApiJson
+import de.axelcypher.asmr.server.DEFAULT_MAX_UPLOAD_BYTES
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -9,6 +14,7 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.readText
@@ -44,15 +50,16 @@ internal data class ToolResult(val exitCode: Int, val output: String)
 
 /** Startet ein Ladeprogramm, gibt ihm [stdin] und sammelt seine Ausgabe; nach [timeout] wird es beendet. */
 internal suspend fun runTool(command: List<String>, stdin: String = "", workDir: Path? = null, timeout: Duration = 4.hours): ToolResult =
-    runInterruptible(Dispatchers.IO) {
+    killedOnCancel { onStart ->
         val process = ProcessBuilder(command).directory(workDir?.toFile()).redirectErrorStream(true)
             // yt-dlp ginge sonst zu den dort genannten Rechnern trotz --proxy direkt.
             .apply { environment().keys.removeAll { it.equals("no_proxy", ignoreCase = true) } }
             .start()
+        onStart(process)
         // Der Wächter beendet einen hängenden Prozess und damit auch das Lesen der Ausgabe.
         val timedOut = AtomicBoolean()
         val watchdog = CompletableFuture.supplyAsync(
-            { timedOut.set(true); process.descendants().forEach(ProcessHandle::destroyForcibly); process.destroyForcibly() },
+            { timedOut.set(true); process.kill() },
             CompletableFuture.delayedExecutor(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS),
         )
         try {
@@ -70,11 +77,44 @@ internal suspend fun runTool(command: List<String>, stdin: String = "", workDir:
         }
     }
 
+private fun Process.kill() {
+    descendants().forEach(ProcessHandle::destroyForcibly)
+    destroyForcibly()
+}
+
+/** Führt [block] aus und beendet das gemeldete Programm beim Abbrechen: das Lesen seiner Ausgabe allein ließe sich nicht unterbrechen. */
+private suspend fun <T> killedOnCancel(block: (onStart: (Process) -> Unit) -> T): T = coroutineScope {
+    val started = AtomicReference<Process>()
+    val stopped = AtomicBoolean()
+    val killer = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            stopped.set(true)
+            started.get()?.kill()
+        }
+    }
+    try {
+        runInterruptible(Dispatchers.IO) {
+            block { process ->
+                started.set(process)
+                if (stopped.get()) process.kill()
+            }
+        }
+    } finally {
+        killer.cancel()
+    }
+}
+
 /**
- * Lädt mit yt-dlp nur die Audiospur (ohne Neukodierung) samt Thumbnail und Info-JSON.
- * [proxy] ist die Adresse eines [PublicProxy]; null lädt ohne ihn (nur für Tests).
+ * Lädt mit yt-dlp nur die Audiospur (ohne Neukodierung) samt Thumbnail und Info-JSON; Dateien über
+ * [maxBytes] lehnt er ab. [proxy] ist die Adresse eines [PublicProxy]; null lädt ohne ihn (nur für Tests).
  */
-class YtDlpDownloader(private val executable: String, private val proxy: String? = null) : Downloader {
+class YtDlpDownloader(
+    private val executable: String,
+    private val proxy: String? = null,
+    private val maxBytes: Long = DEFAULT_MAX_UPLOAD_BYTES,
+) : Downloader {
 
     override suspend fun download(url: String, targetDir: Path): Downloads {
         val clip = downloadOne(url, targetDir)
@@ -93,6 +133,7 @@ class YtDlpDownloader(private val executable: String, private val proxy: String?
                 add("--no-write-playlist-metafiles")
                 // Ein Livestream liefe bis zu seinem Ende und hielte alle anderen Importe auf.
                 addAll(listOf("--match-filters", NOT_LIVE))
+                addAll(listOf("--max-filesize", maxBytes.toString()))
                 add("--no-progress")
                 referer?.let { addAll(listOf("--referer", it)) }
                 addAll(listOf("--format", "bestaudio$VIA_PROXY/best$VIA_PROXY"))
@@ -104,6 +145,7 @@ class YtDlpDownloader(private val executable: String, private val proxy: String?
                 add("--")
                 add(url)
             },
+            timeout = TIMEOUT,
         )
         if (result.exitCode != 0) {
             val reason = result.output.lines().lastOrNull { it.startsWith("ERROR") } ?: result.output.takeLast(500)
@@ -111,6 +153,9 @@ class YtDlpDownloader(private val executable: String, private val proxy: String?
         }
         if ("does not pass filter ($NOT_LIVE)" in result.output) {
             throw DownloadException("Livestreams lassen sich nicht importieren, erst die Aufzeichnung danach")
+        }
+        if (TOO_LARGE in result.output) {
+            throw DownloadException("Die Datei ist zu groß, höchstens ${maxBytes / (1024 * 1024)} MB")
         }
         return collect(targetDir)
     }
@@ -155,6 +200,10 @@ class YtDlpDownloader(private val executable: String, private val proxy: String?
 
     private companion object {
         const val NOT_LIVE = "!is_live"
+        const val TOO_LARGE = "File is larger than max-filesize"
+
+        /** Importe laufen nacheinander, ein hängender hält alle anderen auf. */
+        val TIMEOUT = 2.hours
 
         /** rtmp, rtsp und mms laden eigene Programme am Proxy vorbei. */
         const val VIA_PROXY = "[protocol!^=rt][protocol!^=mms]"

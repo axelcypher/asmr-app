@@ -3,7 +3,7 @@ package de.axelcypher.asmr.server
 import java.nio.file.Path
 import kotlin.io.path.Path
 
-/** Alle Einstellungen kommen aus Umgebungsvariablen, siehe README im Ordner server/. */
+/** Alle Einstellungen kommen aus Umgebungsvariablen, siehe README im Hauptordner. */
 data class Config(
     val port: Int,
     /** Datenbank, temporäre Downloads. */

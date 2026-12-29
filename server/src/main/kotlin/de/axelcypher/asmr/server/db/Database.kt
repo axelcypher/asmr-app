@@ -227,6 +227,11 @@ class Database private constructor(private val connection: Connection) {
             CREATE TABLE last_item_id (id INTEGER NOT NULL);
             INSERT INTO last_item_id (id) VALUES (0)
             """,
+            // attempts: wie oft ein Import begonnen hat; file_stamp: Änderungsdatum und Größe der gelesenen Datei.
+            """
+            ALTER TABLE import_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE items ADD COLUMN file_stamp TEXT
+            """,
         )
     }
 }

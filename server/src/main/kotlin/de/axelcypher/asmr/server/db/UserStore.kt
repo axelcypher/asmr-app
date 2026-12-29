@@ -127,6 +127,11 @@ class UserStore(private val db: Database, private val now: () -> Long = System::
         userById(userId)
     }
 
+    /** Meldet das Konto überall ab, außer mit [keepToken]. */
+    suspend fun deleteSessions(userId: Long, keepToken: String? = null) = db.tx {
+        update("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", userId, keepToken?.let(::sha256Hex).orEmpty())
+    }
+
     suspend fun deleteSession(token: String) =
         db.tx { update("DELETE FROM sessions WHERE token_hash = ?", sha256Hex(token)) }
 

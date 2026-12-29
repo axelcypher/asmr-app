@@ -1,10 +1,14 @@
 package de.axelcypher.asmr.server
 
 import de.axelcypher.asmr.api.FolderAccessDto
+import de.axelcypher.asmr.server.db.CreatorStore
+import de.axelcypher.asmr.server.db.ItemQuery
 import de.axelcypher.asmr.server.db.Viewer
+import de.axelcypher.asmr.server.library.LibraryException
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -61,5 +65,30 @@ class ItemStoreTest : LibraryFixture() {
         val wrong = item("falsch.mp3")
         items.delete(wrong)
         assertNotEquals(wrong, item("richtig.mp3"))
+    }
+
+    @Test
+    fun `prozent und unterstrich in der suche sind keine platzhalter`() = runBlocking {
+        listOf("100% Regen", "1000 Regen", "a_b", "axb", "c\\d").forEach { item("$it.mp3", title = it) }
+        val viewer = Viewer(user("alice"))
+        suspend fun search(text: String) = items.list(viewer, ItemQuery(search = text)).items.map { it.title }
+        assertEquals(listOf("100% Regen"), search("100%"))
+        assertEquals(listOf("a_b"), search("A_B"))
+        assertEquals(listOf("c\\d"), search("\\"))
+    }
+
+    @Test
+    fun `creator-links bekommen https und nur webadressen gelten`() = runBlocking {
+        val creators = CreatorStore(db)
+        creators.setLinks("Creator A", listOf(" patreon.com/abc ", "", "http://a.example:8080/x", "HTTPS://youtube.com/@a"))
+        assertEquals(
+            listOf("https://patreon.com/abc" to "Patreon", "http://a.example:8080/x" to "a.example", "HTTPS://youtube.com/@a" to "YouTube"),
+            creators.get("Creator A").links.map { it.url to it.label },
+        )
+        for (bad in listOf("javascript:alert(1)", "mailto:a@b.example", "ftp://a.example", "nur text", "https://")) {
+            assertFailsWith<LibraryException>(bad) { creators.setLinks("Creator A", listOf(bad)) }
+        }
+        assertEquals("https://patreon.com/alt", CreatorStore.link("patreon.com/alt").url)
+        assertEquals(3, creators.get("Creator A").links.size)
     }
 }

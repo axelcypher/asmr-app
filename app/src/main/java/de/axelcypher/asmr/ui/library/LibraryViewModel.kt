@@ -22,10 +22,10 @@ import de.axelcypher.asmr.data.settings.SessionStore
 import de.axelcypher.asmr.data.settings.UpdateChannel
 import de.axelcypher.asmr.playback.OfflineStore
 import de.axelcypher.asmr.ui.player.LayerSounds
+import de.axelcypher.asmr.ui.profile.serverMessage
 import de.axelcypher.asmr.update.AppUpdate
 import de.axelcypher.asmr.update.AppUpdater
 import io.ktor.client.plugins.ClientRequestException
-import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -274,16 +274,6 @@ class LibraryViewModel(
         refreshAll()
     }
 
-    fun setItemAmbient(item: ItemDto, ambient: Boolean) = action(if (ambient) "Als Ambiente markiert" else "Ambiente entfernt") {
-        client.setItemAmbient(item.id, ambient)
-        refreshAll()
-    }
-
-    fun setFolderAmbient(path: String, ambient: Boolean) = action(if (ambient) "Ordner als Ambiente markiert" else "Ambiente entfernt") {
-        client.setFolderAmbient(path, ambient)
-        refreshAll()
-    }
-
     // --- Suche ---------------------------------------------------------------------------------
 
     /** Ändert Suchtext oder Filter; gesucht wird kurz nach der letzten Änderung. */
@@ -515,7 +505,7 @@ class LibraryViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ClientRequestException) {
-                messageChannel.send(e.serverMessage())
+                messageChannel.send(serverMessage(e))
             } catch (e: Exception) {
                 messageChannel.send(e.message ?: "Fehlgeschlagen")
             }
@@ -527,11 +517,6 @@ class LibraryViewModel(
         const val SEARCH_DEBOUNCE_MS = 300L
     }
 }
-
-/** Der Server liefert Fehler als {"error": "..."}. */
-suspend fun ClientRequestException.serverMessage(): String =
-    response.bodyAsText().substringAfter("\"error\":\"", "").substringBefore('"')
-        .ifEmpty { "Fehler ${response.status.value}" }
 
 /** Detailansichten der Übersicht. */
 sealed interface Detail {

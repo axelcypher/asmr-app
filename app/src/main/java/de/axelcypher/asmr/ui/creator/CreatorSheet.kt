@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import de.axelcypher.asmr.api.CreatorDto
 import de.axelcypher.asmr.data.api.AsmrClient
-import de.axelcypher.asmr.ui.library.serverMessage
+import de.axelcypher.asmr.ui.profile.serverMessage
 import io.ktor.client.plugins.ClientRequestException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +80,7 @@ fun CreatorSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ClientRequestException) {
-                message = e.serverMessage()
+                message = serverMessage(e)
             } catch (e: Exception) {
                 message = e.message ?: "Fehlgeschlagen"
             } finally {
@@ -130,7 +130,10 @@ fun CreatorSheet(
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                 links.forEach { link ->
-                    AssistChip(onClick = { uriHandler.openUri(link.url) }, label = { Text(link.label) })
+                    AssistChip(onClick = {
+                        // Ohne passende App oder bei einer kaputten Adresse wirft Android einen Fehler.
+                        runCatching { uriHandler.openUri(link.url) }.onFailure { message = "Der Link lässt sich nicht öffnen" }
+                    }, label = { Text(link.label) })
                 }
             }
 

@@ -82,6 +82,15 @@ fun Route.userRoutes(services: Services) {
         call.respond(services.users.byId(id)!!.toDto(services.playlists.privateCounts()[id] ?: 0))
     }
 
+    // Überall abmelden, etwa nach dem Entzug von Rechten beim SSO-Anbieter; die eigene Sitzung bleibt.
+    delete("/users/{id}/sessions") {
+        call.requireAdmin()
+        val id = call.longParameter("id")
+        services.users.byId(id) ?: notFound()
+        services.users.deleteSessions(id, keepToken = call.principal<UserPrincipal>()!!.token)
+        call.respond(HttpStatusCode.NoContent)
+    }
+
     delete("/users/{id}") {
         val admin = call.requireAdmin()
         val id = call.longParameter("id")

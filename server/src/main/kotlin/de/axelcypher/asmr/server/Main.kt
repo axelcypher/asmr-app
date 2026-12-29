@@ -41,7 +41,12 @@ import io.ktor.server.netty.Netty
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import org.slf4j.LoggerFactory
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
+import kotlin.io.path.createFile
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.writeText
 import kotlin.time.Duration.Companion.minutes
 
 fun main() {
@@ -55,7 +60,7 @@ fun main() {
     val items = ItemStore(db)
     val imports = ImportStore(db)
 
-    runBlocking { bootstrapAdmin(users, log) }
+    runBlocking { bootstrapAdmin(users, config.dataDir, log) }
 
     val sso = config.oidc?.let { oidc ->
         val http = HttpClient(CIO) {
@@ -82,7 +87,7 @@ fun main() {
         HttpSessionCheck(HttpClient(CIO) { sessionCheckDefaults() }),
     )
     val importProxy = PublicProxy()
-    val ytDlp = YtDlpDownloader(config.ytDlp, importProxy.url)
+    val ytDlp = YtDlpDownloader(config.ytDlp, importProxy.url, config.maxUploadBytes)
     val worker = ImportWorker(
         imports = imports,
         items = items,
@@ -144,10 +149,17 @@ internal suspend fun agentUser(users: UserStore, username: String, log: org.slf4
     return user
 }
 
-/** Ohne Konten legt der Server einen Admin an und schreibt das Passwort einmalig ins Log. */
-private suspend fun bootstrapAdmin(users: UserStore, log: org.slf4j.Logger) {
+/** Ohne Konten legt der Server einen Admin an; das Passwort steht nur in einer Datei, Logs werden oft gesammelt. */
+internal suspend fun bootstrapAdmin(users: UserStore, dataDir: Path, log: org.slf4j.Logger) {
     if (users.count() > 0) return
     val password = randomToken(18)
+    val file = dataDir.resolve("admin-password.txt")
+    // Vor dem Konto: scheitert das Schreiben, versucht es der nächste Start noch einmal.
+    file.deleteIfExists()
+    if ("posix" in file.fileSystem.supportedFileAttributeViews()) {
+        file.createFile(PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+    }
+    file.writeText(password + "\n")
     users.create("admin", password, isAdmin = true)
-    log.warn("Erster Start: Konto 'admin' angelegt, Passwort: {}  (bitte nach dem ersten Login ändern)", password)
+    log.warn("Erster Start: Konto 'admin' angelegt, Passwort in {} (bitte nach dem ersten Login ändern und die Datei löschen)", file)
 }
