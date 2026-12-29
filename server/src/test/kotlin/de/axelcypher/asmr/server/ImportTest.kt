@@ -3,10 +3,19 @@ package de.axelcypher.asmr.server
 import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportStatus
 import de.axelcypher.asmr.server.db.Viewer
+import de.axelcypher.asmr.server.db.update
 import de.axelcypher.asmr.server.imports.DownloadException
 import de.axelcypher.asmr.server.imports.Downloader
+import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.imports.YtDlpDownloader
+import de.axelcypher.asmr.server.imports.httpHost
+import de.axelcypher.asmr.server.imports.privateAddressRefusal
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -16,8 +25,10 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 /** Import: was aus einem Link wird und was bei Fehlern übrig bleibt. */
 class ImportTest : LibraryFixture() {
@@ -141,5 +152,90 @@ class ImportTest : LibraryFixture() {
         items.setFavorite(alice, job.itemId!!, true)
         scanner.scan()
         assertEquals(true, items.get(job.itemId!!, Viewer(alice))?.isFavorite)
+    }
+
+    @Test
+    fun `zu grosse datei wird abgelehnt`() = runBlocking {
+        // Nachgestellt wie yt-dlp 2026.12.12: zu groß heißt Erfolg ohne Datei.
+        val job = import(ytDlp("echo '[download] File is larger than max-filesize (3 bytes > 2 bytes). Aborting.'"))
+        assertEquals(ImportStatus.FAILED to "Die Datei ist zu groß, höchstens 2048 MB", job.status to job.error)
+        val arguments = root.resolve("argumente").readLines()
+        assertEquals("2147483648", arguments[arguments.indexOf("--max-filesize") + 1])
+    }
+
+    @Test
+    fun `adressen im heimnetz werden abgelehnt`() = runBlocking {
+        val private = "Die Adresse zeigt nicht ins öffentliche Internet"
+        for (url in listOf("http://127.0.0.1:18999/a.mp3", "https://[::1]/", "http://192.0.2.1.@10.0.0.1/", "HTTP://10.0.0.1", "http://169.254.169.254/x", "http://localhost:8080/")) {
+            assertTrue(privateAddressRefusal(url) in setOf(private, "Bitte eine http(s)-URL angeben"), url)
+        }
+        assertEquals(private, privateAddressRefusal("http://127.0.0.1:18999/a.mp3"))
+        assertNull(privateAddressRefusal("https://8.8.8.8/a.mp3"))
+        // Was yt-dlp anders lesen könnte als der Server, hat keinen eindeutigen Rechnernamen.
+        for (url in listOf("https://a.example\\@10.0.0.1/", "https://user@a.example/", "https://a.exa\tmple/", "file:///etc/passwd", "https:///x")) {
+            assertNull(httpHost(url), url)
+        }
+        assertEquals("a.example", httpHost("https://a.example?x=1"))
+        assertEquals("a.example", httpHost("https://a.example:443/@name#x"))
+    }
+
+    /** Lässt den Arbeiter laufen, solange [block] ihn braucht. */
+    private fun working(worker: ImportWorker, block: suspend () -> Unit) = runBlocking {
+        val scope = CoroutineScope(Dispatchers.Default)
+        try {
+            worker.start(scope)
+            withTimeout(20.seconds) { block() }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private suspend fun waitFor(id: Long, status: ImportStatus) {
+        while (imports.get(id)!!.status != status) delay(10)
+    }
+
+    @Test
+    fun `abbrechen beendet den laufenden import und der naechste kommt dran`() {
+        val slow = ytDlp("sleep 60")
+        val quick = source("vid2", "Zweiter")
+        val worker = worker { url, dir -> if (url.endsWith("haengt")) slow.download(url, dir) else quick.download(url, dir) }
+        working(worker) {
+            val first = imports.create("https://video.example.test/haengt", alice).id
+            val waiting = imports.create("https://video.example.test/haengt", alice).id
+            val last = imports.create("https://video.example.test/2", alice).id
+            listOf(first, waiting, last).forEach(worker::enqueue)
+            while (!root.resolve("argumente").exists()) delay(10)
+
+            assertTrue(worker.cancel(waiting))
+            assertTrue(worker.cancel(first))
+            waitFor(last, ImportStatus.DONE)
+            assertEquals(listOf("Abgebrochen", "Abgebrochen"), listOf(first, waiting).map { imports.get(it)!!.error })
+            assertFalse(worker.cancel(last))
+        }
+    }
+
+    @Test
+    fun `unerwarteter fehler haelt die naechsten importe nicht auf`() {
+        val worker = worker(source("vid1", "Regen"))
+        working(worker) {
+            // Die Datenbank nimmt keinen neuen Stand für den ersten Import an, etwa weil die Platte voll ist.
+            db.tx { update("CREATE TRIGGER voll BEFORE UPDATE ON import_jobs WHEN OLD.id = 1 BEGIN SELECT RAISE(ABORT, 'voll'); END") }
+            val (first, second) = List(2) { imports.create("https://video.example.test/$it", alice).id }
+            listOf(first, second).forEach(worker::enqueue)
+            waitFor(second, ImportStatus.DONE)
+            assertEquals(ImportStatus.QUEUED, imports.get(first)!!.status)
+        }
+    }
+
+    @Test
+    fun `zweimal vom neustart unterbrochener import wird aufgegeben`() {
+        val id = runBlocking {
+            imports.create("https://video.example.test/1", alice).id.also {
+                imports.begin(it)
+                imports.begin(it)
+            }
+        }
+        working(worker(source("vid1", "Regen"))) { waitFor(id, ImportStatus.FAILED) }
+        assertTrue(runBlocking { items.audioPaths() }.isEmpty())
     }
 }

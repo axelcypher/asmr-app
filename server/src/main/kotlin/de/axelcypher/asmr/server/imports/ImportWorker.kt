@@ -13,11 +13,14 @@ import de.axelcypher.asmr.server.library.isIgnored
 import de.axelcypher.asmr.server.library.mediaMissing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -43,9 +46,33 @@ class ImportWorker(
     private val log = LoggerFactory.getLogger(ImportWorker::class.java)
     private val queue = Channel<Long>(Channel.UNLIMITED)
 
+    @Volatile
+    private var running: Pair<Long, Job>? = null
+
     fun start(scope: CoroutineScope): Job = scope.launch {
+        imports.abortInterrupted(MAX_ATTEMPTS, "Zweimal durch einen Neustart des Servers unterbrochen, bitte neu importieren")
         imports.unfinished().forEach { queue.send(it.id) }
-        for (jobId in queue) process(jobId)
+        for (jobId in queue) {
+            val run = launch(start = CoroutineStart.LAZY) {
+                // Ein Fehler hier (Datenbank, Aufräumen) darf die übrigen Importe nicht mitreißen.
+                try {
+                    process(jobId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log.error("Import {} mit unerwartetem Fehler beendet", jobId, e)
+                }
+            }
+            running = jobId to run
+            run.join()
+        }
+    }
+
+    /** Bricht einen wartenden oder laufenden Import ab; false, wenn er schon zu Ende ist. */
+    suspend fun cancel(jobId: Long): Boolean {
+        val aborted = imports.abort(jobId, "Abgebrochen")
+        if (aborted) running?.takeIf { it.first == jobId }?.second?.cancel()
+        return aborted
     }
 
     fun enqueue(jobId: Long) {
@@ -55,7 +82,7 @@ class ImportWorker(
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     suspend fun process(jobId: Long) {
         val job = imports.get(jobId) ?: return
-        imports.setStatus(jobId, ImportStatus.RUNNING)
+        if (!imports.begin(jobId)) return
         val workDir = tempDir.resolve("import-$jobId")
         try {
             refuse(job)?.let { throw DownloadException(it) }
@@ -63,9 +90,12 @@ class ImportWorker(
             workDir.deleteRecursively()
             workDir.createDirectories()
             val downloads = downloader.download(job.url, workDir)
-            val itemIds = downloads.clips.map { store(it) }
-            imports.setStatus(jobId, ImportStatus.DONE, itemId = itemIds.first(), error = downloads.note)
-            log.info("Import {} fertig: {} -> Items {}", jobId, job.url, itemIds)
+            // Ab hier zu Ende bringen: ein Abbruch ließe Dateien ohne Eintrag zurück.
+            withContext(NonCancellable) {
+                val itemIds = downloads.clips.map { store(it) }
+                imports.setStatus(jobId, ImportStatus.DONE, itemId = itemIds.first(), error = downloads.note)
+                log.info("Import {} fertig: {} -> Items {}", jobId, job.url, itemIds)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -132,6 +162,9 @@ class ImportWorker(
     private fun relativePath(file: Path) = file.relativeTo(mediaDir).toString().replace('\\', '/')
 
     companion object {
+        /** So oft darf ein Import laufen, wenn der Server dabei jedes Mal endet; sonst hinge er womöglich ewig fest. */
+        private const val MAX_ATTEMPTS = 2
+
         private val UNSAFE = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
 
         /** Dateisysteme begrenzen Namen auf 255 Bytes, nicht Zeichen; dazu kommen noch Kennung und Endung. */

@@ -16,6 +16,7 @@ import de.axelcypher.asmr.server.db.UserRecord
 import de.axelcypher.asmr.server.db.UserStore
 import de.axelcypher.asmr.server.imports.AvatarFetcher
 import de.axelcypher.asmr.server.imports.ImportWorker
+import de.axelcypher.asmr.server.imports.privateAddressRefusal
 import de.axelcypher.asmr.server.library.BusyException
 import de.axelcypher.asmr.server.library.FfmpegExtractor
 import de.axelcypher.asmr.server.library.LibraryException
@@ -109,6 +110,8 @@ class Services(
     val maxUploadBytes: Long = DEFAULT_MAX_UPLOAD_BYTES,
     /** Fester Zugang für Agenten; null heißt abgeschaltet. */
     val agent: AgentAccess? = null,
+    /** Grund, warum eine Adresse nicht importiert werden darf (Heimnetz, andere Container). */
+    val checkAddress: suspend (String) -> String? = ::privateAddressRefusal,
     /** HTTP-Client, der diesen Server selbst erreicht; über ihn rufen die MCP-Tools die API auf. */
     val selfClient: () -> HttpClient = { error("selfClient fehlt") },
 ) {

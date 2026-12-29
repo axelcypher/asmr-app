@@ -133,6 +133,7 @@ class ServerTest {
             avatarFetcher = { _, target -> target.writeBytes(PNG) },
             mediaDir = mediaDir,
             coverDir = root.resolve("covers"),
+            checkAddress = { null },
             avatarDir = root.resolve("avatars"),
         )
         testApplication {

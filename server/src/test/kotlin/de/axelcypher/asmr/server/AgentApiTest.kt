@@ -173,6 +173,7 @@ class AgentApiTest {
             worker = ImportWorker(imports, items, Downloader { _, _ -> error("kein Download") }, root.resolve("tmp"), media, lock),
             sso = null, scanner = scanner, avatarFetcher = { _, _ -> }, mediaDir = media,
             coverDir = root.resolve("covers"), avatarDir = root.resolve("avatars"),
+            checkAddress = { null },
             extractor = extractor, chatFiles = chatFiles, publicUrl = publicUrl, maxUploadBytes = maxUploadBytes,
             agent = AgentAccess(KEY, agent, users), selfClient = { self },
         )

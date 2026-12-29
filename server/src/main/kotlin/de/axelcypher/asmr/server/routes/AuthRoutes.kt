@@ -28,8 +28,7 @@ fun Route.authRoutes(services: Services) = route("/auth") {
     post("/login") {
         val request = call.receive<LoginRequest>()
         val user = services.users.byUsername(request.username.trim())
-        val hash = user?.passwordHash
-        if (user == null || hash == null || !Passwords.verify(request.password, hash)) {
+        if (!Passwords.verifyLogin(request.password, user?.passwordHash) || user == null) {
             throw ApiException(HttpStatusCode.Unauthorized, "Benutzername oder Passwort falsch")
         }
         val token = services.users.createSession(user.id)

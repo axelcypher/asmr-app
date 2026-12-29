@@ -44,10 +44,7 @@ fun Route.homeRoutes(services: Services) {
     get("/home") {
         val viewer = call.viewer(services)
         val ambientFolders = services.ambientFolders.list()
-        // Leere Kategorien (z.B. alles darin gesperrt) bleiben für normale Benutzer unsichtbar.
-        val (ambientCategories, categories) = categories(services, viewer)
-            .filter { it.itemCount > 0 || call.currentUser().isAdmin }
-            .partition { it.isAmbient }
+        val (ambientCategories, categories) = categories(services, call.currentUser(), viewer).partition { it.isAmbient }
         call.respond(
             HomeDto(
                 creators = services.items.creators(viewer, onlyMarked = true),
@@ -77,7 +74,7 @@ fun Route.homeRoutes(services: Services) {
     }
 
     route("/categories") {
-        get { call.respond(categories(services, call.viewer(services))) }
+        get { call.respond(categories(services, call.currentUser(), call.viewer(services))) }
 
         post {
             call.requireAdmin()
@@ -226,7 +223,8 @@ fun List<ItemDto>.withAmbient(folders: List<String>): List<ItemDto> = map { item
     else item.copy(isAmbient = true)
 }
 
-private suspend fun categories(services: Services, viewer: Viewer): List<CategoryDto> =
+/** Leere Kategorien (z.B. alles darin gesperrt) sehen nur Admins. */
+private suspend fun categories(services: Services, user: UserRecord, viewer: Viewer): List<CategoryDto> =
     services.categories.list().map { category ->
         val members = services.categories.members(category.id)
         // Ambiente-Kacheln sind Bilder: ohne eigenes Bild das erste Track-Cover als Ersatz.
@@ -235,7 +233,7 @@ private suspend fun categories(services: Services, viewer: Viewer): List<Categor
             itemCount = page.total,
             coverItemId = if (category.isAmbient) page.items.firstOrNull { it.hasCover }?.id else null,
         )
-    }
+    }.filter { it.itemCount > 0 || user.isAdmin }
 
 private suspend fun deleteStored(services: Services, path: String) = withContext(Dispatchers.IO) {
     runCatching { services.storedFile(path).delete() }

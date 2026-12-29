@@ -126,6 +126,7 @@ abstract class LibraryFixture {
             avatarFetcher = { url, target -> avatarFetcher(url, target) },
             mediaDir = media,
             coverDir = root.resolve("covers"),
+            checkAddress = { null },
             avatarDir = root.resolve("avatars"),
         )
         testApplication {

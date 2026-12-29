@@ -127,6 +127,7 @@ class LibraryApiTest {
             avatarFetcher = { _, target -> target.writeBytes(PNG) },
             mediaDir = media,
             coverDir = root.resolve("covers"),
+            checkAddress = { null },
             avatarDir = root.resolve("avatars"),
         )
         testApplication {
@@ -408,12 +409,14 @@ class LibraryApiTest {
             val kim = UserStore(old).create("kim", "geheimes-passwort", isAdmin = false)
             PlaylistStore(old).create(kim.id, "Alt", shared = false)
             old.tx {
+                update("ALTER TABLE import_jobs DROP COLUMN attempts")
+                update("ALTER TABLE items DROP COLUMN file_stamp")
                 update("DROP TABLE last_item_id")
                 update("DROP TABLE playlist_access")
                 update("ALTER TABLE items DROP COLUMN skips")
                 update("ALTER TABLE items DROP COLUMN skipped_seconds")
                 update("ALTER TABLE users DROP COLUMN is_curator")
-                update("PRAGMA user_version = ${queryOne("PRAGMA user_version") { it.getInt(1) }!! - 3}")
+                update("PRAGMA user_version = ${queryOne("PRAGMA user_version") { it.getInt(1) }!! - 4}")
             }
         }.close()
         val upgraded = Database.open(url)
