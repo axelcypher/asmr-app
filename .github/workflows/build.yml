@@ -12,7 +12,8 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  # Auf main und bei Tags zu Ende laufen lassen, sonst bliebe das Release womöglich halb veröffentlicht.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -73,9 +74,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete nightly --cleanup-tag --yes || true
-          gh release create nightly asmr-player-*.apk \
-            --prerelease \
-            --target "$GITHUB_SHA" \
-            --title "Nightly ${ASMR_VERSION_NAME}" \
-            --notes "Automatischer Build von ${GITHUB_SHA::7} auf main."
+          title="Nightly ${ASMR_VERSION_NAME}"
+          notes="Automatischer Build von ${GITHUB_SHA::7} auf main."
+          apk="asmr-player-${ASMR_VERSION_CODE}.apk"
+          if ! gh release view nightly > /dev/null; then
+            gh release create nightly "$apk" --prerelease --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+            exit 0
+          fi
+          # Erst das neue APK hochladen, dann das alte entfernen: so gibt es immer eines zum Herunterladen.
+          gh release upload nightly "$apk" --clobber
+          gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true
+          gh release edit nightly --prerelease --title "$title" --notes "$notes"
+          gh release view nightly --json assets --jq '.assets[].name' | while read -r name; do
+            if [[ "$name" != "$apk" ]]; then gh release delete-asset nightly "$name" --yes; fi
+          done
