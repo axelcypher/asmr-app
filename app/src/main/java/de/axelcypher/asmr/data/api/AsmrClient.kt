@@ -115,12 +115,6 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
         clearCachedTokens()
     }
 
-    suspend fun items(page: Int, pageSize: Int = PAGE_SIZE): ItemPage =
-        httpClient.get("${requireSession().serverUrl}/api/items") {
-            parameter("page", page)
-            parameter("pageSize", pageSize)
-        }.body()
-
     suspend fun startImport(url: String): ImportJobDto =
         httpClient.post("${requireSession().serverUrl}/api/imports") {
             contentType(ContentType.Application.Json)
@@ -298,16 +292,6 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
         if (favorite) httpClient.put(url) else httpClient.delete(url)
     }
 
-    suspend fun setItemAmbient(itemId: Long, ambient: Boolean) {
-        val url = "${base()}/api/items/$itemId/ambient"
-        if (ambient) httpClient.put(url) else httpClient.delete(url)
-    }
-
-    suspend fun setFolderAmbient(path: String, ambient: Boolean) {
-        val url = "${base()}/api/folders/ambient"
-        if (ambient) httpClient.put(url) { parameter("path", path) } else httpClient.delete(url) { parameter("path", path) }
-    }
-
     // --- Kategorien ---
 
     suspend fun categories(): List<de.axelcypher.asmr.api.CategoryDto> = httpClient.get("${base()}/api/categories").body()
@@ -412,7 +396,6 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
     }
 
     companion object {
-        const val PAGE_SIZE = 60
         const val MAX_PAGE_SIZE = 200
 
         fun coverUrl(serverUrl: String, itemId: Long) = "$serverUrl/api/items/$itemId/cover"

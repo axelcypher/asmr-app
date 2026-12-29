@@ -76,14 +76,14 @@ class MainActivity : ComponentActivity() {
 private sealed interface SessionState {
     data object Loading : SessionState
     data object LoggedOut : SessionState
-    data class LoggedIn(val username: String) : SessionState
+    data class LoggedIn(val username: String, val serverUrl: String) : SessionState
 }
 
 @Composable
 private fun AsmrRoot(container: AppContainer) {
     val sessionFlow = remember(container) {
         container.sessionStore.session.map { session ->
-            if (session == null) SessionState.LoggedOut else SessionState.LoggedIn(session.username)
+            if (session == null) SessionState.LoggedOut else SessionState.LoggedIn(session.username, session.serverUrl)
         }
     }
     val sessionState by sessionFlow.collectAsStateWithLifecycle(SessionState.Loading)
@@ -93,9 +93,9 @@ private fun AsmrRoot(container: AppContainer) {
         SessionState.LoggedOut -> LoginScreen(
             viewModel { LoginViewModel(container.asmrClient, container.sessionStore, container.ssoRedirects) },
         )
-        // Key pro Benutzer, damit nach einem Benutzerwechsel ein frisches ViewModel entsteht.
+        // Key pro Server und Benutzer, damit nach einem Wechsel ein frisches ViewModel entsteht.
         is SessionState.LoggedIn -> LibraryScreen(
-            viewModel(key = "library-${state.username}") {
+            viewModel(key = "library-${state.serverUrl}-${state.username}") {
                 LibraryViewModel(
                     container.asmrClient,
                     container.sessionStore,
