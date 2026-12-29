@@ -47,6 +47,8 @@ data class ItemRecord(
     val rated: Boolean = false,
     val durationSeconds: Double? = null,
     val skips: List<SkipDto> = emptyList(),
+    /** Siehe [ItemStore.setFileStamp]; null, solange der Scan den Track noch nicht abgeglichen hat. */
+    val fileStamp: String? = null,
 )
 
 /**
@@ -143,9 +145,11 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         val where = mutableListOf<String>()
         val args = mutableListOf<Any?>()
         q.search?.takeIf { it.isNotBlank() }?.let {
-            where += "(i.title LIKE ? OR i.creator LIKE ?)"
-            args += "%$it%"
-            args += "%$it%"
+            // Prozent- und Unterstrich sind hier Text, keine Platzhalter.
+            val pattern = "%${it.replace(LIKE_SPECIAL, "\\\\$0")}%"
+            where += "(i.title LIKE ? ESCAPE '\\' OR i.creator LIKE ? ESCAPE '\\')"
+            args += pattern
+            args += pattern
         }
         q.creator?.let {
             where += "i.creator = ? COLLATE NOCASE"
@@ -222,6 +226,10 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
 
     suspend fun setDuration(id: Long, seconds: Double) =
         db.tx { update("UPDATE items SET duration_seconds = ? WHERE id = ?", seconds, id) }
+
+    /** Änderungsdatum und Größe der Datei, zu der die Angaben gehören. */
+    suspend fun setFileStamp(id: Long, stamp: String) =
+        db.tx { update("UPDATE items SET file_stamp = ? WHERE id = ?", stamp, id) }
 
     suspend fun setSourceKey(id: Long, sourceKey: String) =
         db.tx { update("UPDATE items SET source_key = ? WHERE id = ?", sourceKey, id) }
@@ -437,10 +445,12 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
         rated = getInt("is_rated") == 1,
         durationSeconds = getDoubleOrNull("duration_seconds"),
         skips = getSkips(),
+        fileStamp = getString("file_stamp"),
     )
 
     private companion object {
         val SKIPS = ListSerializer(SkipDto.serializer())
+        val LIKE_SPECIAL = Regex("[%_\\\\]")
         const val CREATOR_JOIN = "LEFT JOIN creators c ON c.name = i.creator"
 
         /** Der erste Parameter ist immer die Benutzer-ID für den Favoriten-Join. */

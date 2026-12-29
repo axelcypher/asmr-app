@@ -3,6 +3,7 @@ package de.axelcypher.asmr.server.db
 import de.axelcypher.asmr.api.ApiJson
 import de.axelcypher.asmr.api.CreatorDto
 import de.axelcypher.asmr.api.CreatorLinkDto
+import de.axelcypher.asmr.server.library.LibraryException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import java.net.URI
@@ -26,7 +27,7 @@ class CreatorStore(private val db: Database) {
 
     suspend fun setLinks(name: String, links: List<String>) = db.tx {
         ensure(name)
-        val clean = links.map(String::trim).filter(String::isNotEmpty).distinct()
+        val clean = links.map(String::trim).filter(String::isNotEmpty).map(::checkedLink).distinct()
         update("UPDATE creators SET links = ? WHERE name = ?", ApiJson.encodeToString(STRINGS, clean), name)
     }
 
@@ -54,8 +55,20 @@ class CreatorStore(private val db: Database) {
             "linktr.ee" to "Linktree", "reddit.com" to "Reddit",
         )
 
+        private val LINK = Regex("^https?://[^/?#\\s@]+\\.[^/?#\\s@]+([/?#]\\S*)?$", RegexOption.IGNORE_CASE)
+        private val OTHER_SCHEME = Regex("^[a-z][a-z0-9+.-]*:(?!\\d)", RegexOption.IGNORE_CASE)
+
+        /** Ergänzt fehlendes `https://`; App und Weboberfläche öffnen den Link, deshalb gilt nur http(s). */
+        fun checkedLink(link: String): String {
+            val url = if (OTHER_SCHEME.containsMatchIn(link)) link else "https://$link"
+            if (!LINK.matches(url)) throw LibraryException("Kein gültiger Link: ${link.take(200)}")
+            return url
+        }
+
         /** Bezeichnung aus der Domain, z.B. "Patreon"; unbekannte Seiten zeigen den Hostnamen. */
-        fun link(url: String): CreatorLinkDto {
+        fun link(saved: String): CreatorLinkDto {
+            // Früher gespeicherte Links können noch ohne https:// dastehen.
+            val url = runCatching { checkedLink(saved) }.getOrDefault(saved)
             val host = runCatching { URI(url).host }.getOrNull()?.lowercase()?.removePrefix("www.") ?: url
             val label = KNOWN.firstOrNull { (domain, _) -> host == domain || host.endsWith(".$domain") }?.second ?: host
             return CreatorLinkDto(url, label)

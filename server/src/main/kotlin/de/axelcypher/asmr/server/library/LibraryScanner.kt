@@ -107,6 +107,11 @@ class LibraryScanner(
         // Ist das NAS nicht gemountet, wirkt der Ordner leer: dann nichts verschieben oder löschen.
         val moved = if (files.isEmpty()) 0 else followMoves(files, present)
         val known = items.audioPaths()
+        if (files.isNotEmpty() && known.size >= MIN_KNOWN_FOR_LOSS && mediaMissing(items, mediaDir)) {
+            // Auch nichts eintragen, sonst wäre beim nächsten Scan ein Track da und die übrigen gälten als gelöscht.
+            log.warn("Scan abgebrochen: {} Von Hand gelöschte Tracks bitte in der Verwaltung entfernen", MEDIA_MISSING)
+            return@withLock ScanResult(files.size, 0, 0, 0, moved)
+        }
         var added = 0
         for (file in files) {
             val relative = relativePath(file)
@@ -509,8 +514,21 @@ class LibraryScanner(
 
     private fun stamp(file: Path) = Files.getLastModifiedTime(file) to Files.size(file)
 
+    private fun Pair<FileTime, Long>.asText() = "${first.toMillis()}:$second"
+
+    /** Wurde die Datei unter gleichem Namen ausgetauscht? Merkt sich dabei ihren jetzigen Stand. */
+    private suspend fun wasReplaced(known: ItemRecord): Boolean {
+        val now = withContext(Dispatchers.IO) { runCatching { stamp(mediaDir.resolve(known.audioPath)) }.getOrNull() }?.asText() ?: return false
+        val before = known.fileStamp ?: mediaStamps[known.audioPath]?.asText()
+        if (now != known.fileStamp) items.setFileStamp(known.id, now)
+        return before != null && before != now
+    }
+
     private suspend fun syncTrack(known: ItemRecord): Boolean {
-        val reread = known.durationSeconds == null && readAgain(known)
+        val replaced = wasReplaced(known)
+        val reread = (known.durationSeconds == null || replaced) && readAgain(known)
+        // Das Vorschaubild eines Videos ist neu, sein Pfad nicht.
+        if (reread && replaced) imagesChanged()
         val record = if (reread) items.record(known.id)!! else known
         val file = mediaDir.resolve(record.audioPath)
         val (cover, sidecar) = withContext(Dispatchers.IO) { findCover(file) to Sidecars.read(file) }
@@ -620,6 +638,9 @@ class LibraryScanner(
         )
 
     companion object {
+        /** Ab so vielen bekannten Tracks gilt „alle weg, aber etwas Neues da“ als Ausfall des NAS statt als Aufräumen. */
+        private const val MIN_KNOWN_FOR_LOSS = 10
+
         /** Cover, die im Datenordner statt auf dem NAS liegen (erzeugte Video-Vorschauen). */
         const val DATA_COVER_PREFIX = "@covers/"
 

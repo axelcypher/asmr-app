@@ -217,4 +217,39 @@ class LibrarySafetyTest : LibraryFixture() {
         scanner.delete(audio)
         assertEquals(emptyList(), media.resolve("B").toFile().list()!!.toList())
     }
+
+    @Test
+    fun `von hand abgelegte datei bei fehlendem nas loescht die sammlung nicht`() = runBlocking {
+        val alice = user("alice")
+        val ids = scanned(*Array(10) { "A/$it.mp3" })
+        items.setFavorite(alice, ids[0], true)
+
+        Files.move(media, root.resolve("nas"))
+        file("B/neu.mp3")
+        repeat(2) { assertEquals(0, scanner.scan().let { it.removed + it.added }) }
+
+        media.toFile().deleteRecursively()
+        Files.move(root.resolve("nas"), media)
+        scanner.scan()
+        assertEquals(true, items.get(ids[0], Viewer(alice))?.isFavorite)
+    }
+
+    @Test
+    fun `ausgetauschte datei bekommt ihre neue laenge, auch nach einem neustart`() = runBlocking {
+        val path = file("A/regen.mp3", "kurz")
+        val probe = object : MediaProbe {
+            override fun probe(file: Path) = MediaInfo(file.readText().length * 60.0, null, null, null)
+            override fun thumbnail(file: Path, target: Path) = false
+        }
+        fun restarted() = LibraryScanner(items, media, root.resolve("covers"), probe, Mutex())
+        restarted().scan()
+        val id = items.idByAudioPath("A/regen.mp3")!!
+        items.updateMetadata(id, "Mein Titel", null, null)
+        restarted().saveMetadata(id)
+        path.writeText("viel laenger")
+        val scanner = restarted()
+        assertEquals(1, scanner.scan().updated)
+        assertEquals(720.0 to "Mein Titel", items.record(id)!!.let { it.durationSeconds to it.title })
+        assertEquals(0, scanner.scan().updated)
+    }
 }
