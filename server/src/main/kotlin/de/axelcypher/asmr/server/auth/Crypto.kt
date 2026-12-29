@@ -1,7 +1,5 @@
 package de.axelcypher.asmr.server.auth
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -36,16 +34,6 @@ object Passwords {
         val salt = ByteArray(16).also(random::nextBytes)
         return "pbkdf2\$$ITERATIONS\$${b64(salt)}\$${b64(derive(password, salt, ITERATIONS))}"
     }
-
-    /** Zum Vergleich, wenn es kein Konto gibt. */
-    private val nobody = hash(randomToken())
-
-    /** Die PBKDF2-Rechnung kostet viel: nie mehr als zwei zugleich, sonst legen Anmeldeversuche den Server lahm. */
-    private val slots = Dispatchers.Default.limitedParallelism(2)
-
-    /** Rechnet auch ohne [stored]: eine schnellere Antwort verriete sonst, welche Namen es gibt. */
-    suspend fun verifyLogin(password: String, stored: String?): Boolean =
-        withContext(slots) { verify(password, stored ?: nobody) && stored != null }
 
     fun verify(password: String, stored: String): Boolean {
         val parts = stored.split('$')

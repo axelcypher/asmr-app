@@ -24,7 +24,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlin.time.measureTime
 
 /** Wer darf was: Anmeldung, Sitzungen, Verwaltung und gesperrte Ordner, jeweils über die API. */
 class AccessTest : LibraryFixture() {
@@ -86,7 +85,7 @@ class AccessTest : LibraryFixture() {
     @Test
     fun `import weist unvollstaendige adressen sofort ab`() = api { client ->
         val token = users.createSession(user("alice"))
-        for (url in listOf("", "regen", "/etc/passwd", "-J", "http://")) {
+        for (url in listOf("", "regen", "/etc/passwd", "-J", "http://", "http://localhost/x", "http://192.168.1.1/", "http://[::1]:8080/", "https://a@127.0.0.1/")) {
             assertEquals(HttpStatusCode.BadRequest, client.call("POST", "/api/imports", token, ImportRequest(url)).status, url)
         }
     }
@@ -135,16 +134,6 @@ class AccessTest : LibraryFixture() {
     }
 
     @Test
-    fun `anmeldung rechnet auch bei unbekanntem namen`() = runBlocking {
-        val hash = Passwords.hash("richtig-richtig")
-        assertTrue(Passwords.verifyLogin("richtig-richtig", hash))
-        fun time(stored: String?) = (1..5).minOf { measureTime { runBlocking { assertFalse(Passwords.verifyLogin("falsch", stored)) } } }
-        val known = time(hash)
-        val unknown = time(null)
-        assertTrue(unknown > known / 3, "$unknown statt etwa $known")
-    }
-
-    @Test
     fun `leere kategorien sehen nur admins`() = api { client ->
         categories.create(CategoryRequest("Geheim", CATEGORY_ICONS.first(), "#112233"))
         assertEquals(emptyList(), client.get<List<CategoryDto>>("/api/categories", users.createSession(user("alice"))))
@@ -161,5 +150,13 @@ class AccessTest : LibraryFixture() {
         assertTrue(Passwords.verify(password, users.byUsername("admin")!!.passwordHash!!))
         assertTrue(logged.isNotEmpty() && logged.none { password in it })
         assertEquals("rw-------", PosixFilePermissions.toString(file.getPosixFilePermissions()))
+    }
+
+    @Test
+    fun `zu viele falsche passwoerter sperren die anmeldung`() = api { client ->
+        users.create("alice", "geheimes-passwort", isAdmin = false)
+        suspend fun login(password: String) = client.call("POST", "/api/auth/login", body = LoginRequest("alice", password)).status
+        repeat(10) { assertEquals(HttpStatusCode.Unauthorized, login("falsch")) }
+        assertEquals(HttpStatusCode.TooManyRequests, login("geheimes-passwort"))
     }
 }

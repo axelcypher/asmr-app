@@ -51,7 +51,10 @@ internal data class ToolResult(val exitCode: Int, val output: String)
 /** Startet ein Ladeprogramm, gibt ihm [stdin] und sammelt seine Ausgabe; nach [timeout] wird es beendet. */
 internal suspend fun runTool(command: List<String>, stdin: String = "", workDir: Path? = null, timeout: Duration = 4.hours): ToolResult =
     killedOnCancel { onStart ->
-        val process = ProcessBuilder(command).directory(workDir?.toFile()).redirectErrorStream(true).start()
+        val process = ProcessBuilder(command).directory(workDir?.toFile()).redirectErrorStream(true)
+            // yt-dlp ginge sonst zu den dort genannten Rechnern trotz --proxy direkt.
+            .apply { environment().keys.removeAll { it.equals("no_proxy", ignoreCase = true) } }
+            .start()
         onStart(process)
         // Der Wächter beendet einen hängenden Prozess und damit auch das Lesen der Ausgabe.
         val timedOut = AtomicBoolean()
@@ -105,9 +108,13 @@ private suspend fun <T> killedOnCancel(block: (onStart: (Process) -> Unit) -> T)
 
 /**
  * Lädt mit yt-dlp nur die Audiospur (ohne Neukodierung) samt Thumbnail und Info-JSON; Dateien über
- * [maxBytes] lehnt er ab.
+ * [maxBytes] lehnt er ab. [proxy] ist die Adresse eines [PublicProxy]; null lädt ohne ihn (nur für Tests).
  */
-class YtDlpDownloader(private val executable: String, private val maxBytes: Long = DEFAULT_MAX_UPLOAD_BYTES) : Downloader {
+class YtDlpDownloader(
+    private val executable: String,
+    private val proxy: String? = null,
+    private val maxBytes: Long = DEFAULT_MAX_UPLOAD_BYTES,
+) : Downloader {
 
     override suspend fun download(url: String, targetDir: Path): Downloads {
         val clip = downloadOne(url, targetDir)
@@ -119,6 +126,7 @@ class YtDlpDownloader(private val executable: String, private val maxBytes: Long
         val result = runTool(
             buildList {
                 add(executable)
+                proxy?.let { addAll(listOf("--proxy", it)) }
                 // Zeigt der Link nur auf eine Liste, hilft --no-playlist nicht: dann nur ihr erster Eintrag.
                 add("--no-playlist")
                 addAll(listOf("--playlist-items", "1"))
@@ -128,7 +136,7 @@ class YtDlpDownloader(private val executable: String, private val maxBytes: Long
                 addAll(listOf("--max-filesize", maxBytes.toString()))
                 add("--no-progress")
                 referer?.let { addAll(listOf("--referer", it)) }
-                addAll(listOf("--format", "bestaudio/best"))
+                addAll(listOf("--format", "bestaudio$VIA_PROXY/best$VIA_PROXY"))
                 add("--extract-audio")
                 add("--write-thumbnail")
                 addAll(listOf("--convert-thumbnails", "jpg"))
@@ -196,5 +204,8 @@ class YtDlpDownloader(private val executable: String, private val maxBytes: Long
 
         /** Importe laufen nacheinander, ein hängender hält alle anderen auf. */
         val TIMEOUT = 2.hours
+
+        /** rtmp, rtsp und mms laden eigene Programme am Proxy vorbei. */
+        const val VIA_PROXY = "[protocol!^=rt][protocol!^=mms]"
     }
 }

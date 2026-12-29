@@ -127,7 +127,6 @@ class LibraryApiTest {
             avatarFetcher = { _, target -> target.writeBytes(PNG) },
             mediaDir = media,
             coverDir = root.resolve("covers"),
-            checkAddress = { null },
             avatarDir = root.resolve("avatars"),
         )
         testApplication {

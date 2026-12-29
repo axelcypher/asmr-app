@@ -18,11 +18,11 @@ import de.axelcypher.asmr.server.db.UserStore
 import de.axelcypher.asmr.server.db.SourceAccountStore
 import de.axelcypher.asmr.server.imports.GalleryDlDownloader
 import de.axelcypher.asmr.server.imports.ImportWorker
+import de.axelcypher.asmr.server.imports.PublicProxy
 import de.axelcypher.asmr.server.imports.SourceDownloader
 import de.axelcypher.asmr.server.imports.YtDlpAvatarFetcher
 import de.axelcypher.asmr.server.imports.YtDlpDownloader
 import de.axelcypher.asmr.server.library.FfmpegProbe
-import de.axelcypher.asmr.server.imports.privateAddressRefusal
 import de.axelcypher.asmr.server.library.LibraryScanner
 import de.axelcypher.asmr.server.routes.LinkStore
 import de.axelcypher.asmr.server.sources.HttpSessionCheck
@@ -86,7 +86,8 @@ fun main() {
         SecretBox.fromFile(config.dataDir.resolve("source-accounts.key")),
         HttpSessionCheck(HttpClient(CIO) { sessionCheckDefaults() }),
     )
-    val ytDlp = YtDlpDownloader(config.ytDlp, config.maxUploadBytes)
+    val importProxy = PublicProxy()
+    val ytDlp = YtDlpDownloader(config.ytDlp, importProxy.url, config.maxUploadBytes)
     val worker = ImportWorker(
         imports = imports,
         items = items,
@@ -94,8 +95,7 @@ fun main() {
         tempDir = config.dataDir.resolve("tmp").createDirectories(),
         mediaDir = config.mediaDir,
         libraryLock = libraryLock,
-        // Die Adresse noch einmal: der Name kann inzwischen woandershin zeigen.
-        refuse = { job -> privateAddressRefusal(job.url) ?: sources.refusal(job.url, imports.requestedByAdmin(job.id)) },
+        refuse = { job -> sources.refusal(job.url, imports.requestedByAdmin(job.id)) },
     )
     val agent = config.agentKey?.let { key ->
         val user = runBlocking { agentUser(users, config.agentUser, log) }
@@ -121,8 +121,9 @@ fun main() {
         worker = worker,
         sources = sources,
         sso = sso,
+        passwordLogin = config.passwordLogin,
         scanner = scanner,
-        avatarFetcher = YtDlpAvatarFetcher(config.ytDlp, config.dataDir.resolve("tmp")),
+        avatarFetcher = YtDlpAvatarFetcher(config.ytDlp, config.dataDir.resolve("tmp"), proxy = importProxy.url),
         mediaDir = config.mediaDir,
         coverDir = coverDir,
         avatarDir = config.dataDir.resolve("avatars").createDirectories(),

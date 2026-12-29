@@ -8,8 +8,6 @@ import de.axelcypher.asmr.server.imports.DownloadException
 import de.axelcypher.asmr.server.imports.Downloader
 import de.axelcypher.asmr.server.imports.ImportWorker
 import de.axelcypher.asmr.server.imports.YtDlpDownloader
-import de.axelcypher.asmr.server.imports.httpHost
-import de.axelcypher.asmr.server.imports.privateAddressRefusal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -54,7 +52,7 @@ class ImportTest : LibraryFixture() {
             """.trimMargin(),
         )
         file.toFile().setExecutable(true)
-        return YtDlpDownloader(file.toString())
+        return YtDlpDownloader(file.toString(), "http://127.0.0.1:1")
     }
 
     private fun info(more: String = "") =
@@ -82,6 +80,7 @@ class ImportTest : LibraryFixture() {
         val arguments = root.resolve("argumente").readLines()
         assertEquals(listOf("--", url), arguments.takeLast(2))
         assertTrue("--no-playlist" in arguments)
+        assertEquals("http://127.0.0.1:1", arguments[arguments.indexOf("--proxy") + 1])
         assertEquals(1, arguments.count { it.contains("video.example.test") })
     }
 
@@ -161,22 +160,6 @@ class ImportTest : LibraryFixture() {
         assertEquals(ImportStatus.FAILED to "Die Datei ist zu groß, höchstens 2048 MB", job.status to job.error)
         val arguments = root.resolve("argumente").readLines()
         assertEquals("2147483648", arguments[arguments.indexOf("--max-filesize") + 1])
-    }
-
-    @Test
-    fun `adressen im heimnetz werden abgelehnt`() = runBlocking {
-        val private = "Die Adresse zeigt nicht ins öffentliche Internet"
-        for (url in listOf("http://127.0.0.1:18999/a.mp3", "https://[::1]/", "http://192.0.2.1.@10.0.0.1/", "HTTP://10.0.0.1", "http://169.254.169.254/x", "http://localhost:8080/")) {
-            assertTrue(privateAddressRefusal(url) in setOf(private, "Bitte eine http(s)-URL angeben"), url)
-        }
-        assertEquals(private, privateAddressRefusal("http://127.0.0.1:18999/a.mp3"))
-        assertNull(privateAddressRefusal("https://8.8.8.8/a.mp3"))
-        // Was yt-dlp anders lesen könnte als der Server, hat keinen eindeutigen Rechnernamen.
-        for (url in listOf("https://a.example\\@10.0.0.1/", "https://user@a.example/", "https://a.exa\tmple/", "file:///etc/passwd", "https:///x")) {
-            assertNull(httpHost(url), url)
-        }
-        assertEquals("a.example", httpHost("https://a.example?x=1"))
-        assertEquals("a.example", httpHost("https://a.example:443/@name#x"))
     }
 
     /** Lässt den Arbeiter laufen, solange [block] ihn braucht. */

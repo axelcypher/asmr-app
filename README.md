@@ -163,6 +163,7 @@ Im Provider (Authentik) als Redirect-URI eintragen: `https://<host>/api/auth/sso
 | `ASMR_AGENT_USER` | Konto, als das der Schlüssel handelt; fehlt es, legt der Server es als Admin ohne Passwort an | `agent` |
 | `ASMR_SCAN_INTERVAL_MINUTES` | wie oft der Medienordner nach neuen Dateien durchsucht wird | `30` |
 | `ASMR_MAX_UPLOAD_MB` | größte Datei beim Hochladen und beim Import per yt-dlp | `2048` |
+| `ASMR_PASSWORD_LOGIN` | `false` schaltet die Anmeldung mit Benutzername und Passwort ab, nur mit eingerichtetem SSO | `true` |
 | `ASMR_OIDC_CLIENT_ID` | aktiviert SSO | – |
 | `ASMR_OIDC_CLIENT_SECRET` | leer bei Public Client | – |
 | `ASMR_OIDC_CLIENT_SECRET_FILE` | Datei mit dem Client-Secret (z. B. `/run/secrets/asmr_oidc_client_secret`); ein gesetztes `ASMR_OIDC_CLIENT_SECRET` gewinnt, eine leere Datei gilt als nicht gesetzt, eine unlesbare bricht den Start ab | – |

@@ -21,22 +21,20 @@ class ImportStore(private val db: Database, private val now: () -> Long = System
         queryOne("SELECT u.is_admin FROM import_jobs j JOIN users u ON u.id = j.requested_by WHERE j.id = ?", id) { it.getInt(1) != 0 } ?: false
     }
 
-    suspend fun isRequestedBy(id: Long, userId: Long): Boolean =
-        db.tx { queryOne("SELECT 1 FROM import_jobs WHERE id = ? AND requested_by = ?", id, userId) { true } ?: false }
-
     /** Wie viele Importe von [userId] noch warten oder laufen. */
     suspend fun openCount(userId: Long): Int = db.tx {
         queryOne("SELECT COUNT(*) FROM import_jobs WHERE requested_by = ? AND $IS_OPEN", userId) { it.getInt(1) }!!
     }
 
-    /** Die letzten Importe; mit [requestedBy] nur die dieses Kontos. */
-    suspend fun recent(limit: Int = 50, requestedBy: Long? = null): List<ImportJobDto> = db.tx {
-        if (requestedBy == null) {
-            query("SELECT * FROM import_jobs ORDER BY id DESC LIMIT ?", limit) { it.toJob() }
-        } else {
-            query("SELECT * FROM import_jobs WHERE requested_by = ? ORDER BY id DESC LIMIT ?", requestedBy, limit) { it.toJob() }
-        }
-    }
+    /** Der Auftrag, sofern ihn [userId] gestartet hat. */
+    suspend fun getOwn(id: Long, userId: Long): ImportJobDto? =
+        db.tx { queryOne("SELECT * FROM import_jobs WHERE id = ? AND requested_by = ?", id, userId) { it.toJob() } }
+
+    suspend fun recent(limit: Int = 50): List<ImportJobDto> =
+        db.tx { query("SELECT * FROM import_jobs ORDER BY id DESC LIMIT ?", limit) { it.toJob() } }
+
+    suspend fun recentOwn(userId: Long, limit: Int = 50): List<ImportJobDto> =
+        db.tx { query("SELECT * FROM import_jobs WHERE requested_by = ? ORDER BY id DESC LIMIT ?", userId, limit) { it.toJob() } }
 
     /** Der letzte Import jeder Adresse in [urls]; ein inzwischen gelöschter Track zählt nicht mehr. */
     suspend fun latestByUrl(urls: List<String>): Map<String, ImportJobDto> = if (urls.isEmpty()) emptyMap() else db.tx {
