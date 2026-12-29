@@ -9,6 +9,7 @@ import de.axelcypher.asmr.api.HomeDto
 import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.LoginResponse
 import de.axelcypher.asmr.api.UserDto
+import de.axelcypher.asmr.data.settings.Session
 import de.axelcypher.asmr.playback.OfflineStore
 import de.axelcypher.asmr.ui.library.LibraryViewModel
 import de.axelcypher.asmr.ui.login.LoginViewModel
@@ -52,6 +53,23 @@ class LoginTest : AppFixture() {
             "ohne Eingaben geht nichts hinaus",
             listOf("""{"username":"anna","password":"geheim"}"""), sent.filter { it.method == "POST" }.map { it.body },
         )
+    }
+
+    @Test
+    fun `server ohne tls wird abgelehnt`() = test {
+        server = { reply(AuthConfigDto(passwordLogin = true, sso = null)) }
+        val login = login()
+        login.onServerUrlChange("Http://asmr.example.test")
+        login.connect()
+        val refused = login.state.await { it.error != null && !it.isLoading }
+        assertEquals("Nur verschlüsselte Server sind erlaubt, die Adresse muss mit https:// beginnen", refused.error)
+        assertEquals("es geht nichts hinaus", 0, sent.size)
+
+        // Eine Anmeldung von früher gilt nicht mehr.
+        sessions.save(Session("http://asmr.example.test", "anna", "token-1"))
+        assertEquals(null, sessions.current())
+        sessions.save(Session("https://asmr.example.test", "anna", "token-1"))
+        assertEquals("token-1", sessions.current()?.token)
     }
 
     @Test

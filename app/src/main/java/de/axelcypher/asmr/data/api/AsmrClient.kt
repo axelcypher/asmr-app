@@ -75,10 +75,10 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
     }
 
     suspend fun authConfig(serverUrl: String): AuthConfigDto =
-        httpClient.get("${normalizeServerUrl(serverUrl)}/api/auth/config").body()
+        httpClient.get("${secureServerUrl(serverUrl)}/api/auth/config").body()
 
     suspend fun login(serverUrl: String, username: String, password: String): Session {
-        val baseUrl = normalizeServerUrl(serverUrl)
+        val baseUrl = secureServerUrl(serverUrl)
         val response = httpClient.post("$baseUrl/api/auth/login") {
             contentType(ContentType.Application.Json)
             setBody(LoginRequest(username.trim(), password))
@@ -87,12 +87,12 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
     }
 
     fun ssoStartUrl(serverUrl: String, codeChallenge: String): String =
-        URLBuilder("${normalizeServerUrl(serverUrl)}/api/auth/sso/start").apply {
+        URLBuilder("${secureServerUrl(serverUrl)}/api/auth/sso/start").apply {
             parameters.append("code_challenge", codeChallenge)
         }.buildString()
 
     suspend fun ssoExchange(serverUrl: String, code: String, codeVerifier: String): Session {
-        val baseUrl = normalizeServerUrl(serverUrl)
+        val baseUrl = secureServerUrl(serverUrl)
         val response = httpClient.post("$baseUrl/api/auth/sso/exchange") {
             contentType(ContentType.Application.Json)
             setBody(SsoExchangeRequest(code, codeVerifier))
@@ -411,6 +411,14 @@ class AsmrClient(engine: HttpClientEngine, private val sessionStore: SessionStor
 
         fun categoryImageUrl(serverUrl: String, id: Long) = "$serverUrl/api/categories/$id/image"
     }
+}
+
+/** Passwort, Token und Medien gehen nur verschlüsselt hinaus. Ausgenommen ist das Gerät selbst (Tests). */
+fun isSecureServerUrl(url: String): Boolean = url.startsWith("https://") || url.startsWith("http://127.0.0.1:")
+
+/** [normalizeServerUrl] für eine Anmeldung; lehnt Adressen ohne TLS ab. */
+fun secureServerUrl(input: String): String = normalizeServerUrl(input).also {
+    require(isSecureServerUrl(it)) { "Nur verschlüsselte Server sind erlaubt, die Adresse muss mit https:// beginnen" }
 }
 
 /**

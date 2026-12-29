@@ -79,7 +79,7 @@ class PlaybackEngineTest {
     @Before
     fun start() {
         val session = SessionStore(PreferenceDataStoreFactory.create { folder.root.resolve("session.preferences_pb") })
-        runBlocking { session.save(Session("http://asmr.test", "test", "token")) }
+        runBlocking { session.save(Session("https://asmr.test", "test", "token")) }
         val settings = PlaybackSettings(PreferenceDataStoreFactory.create { folder.root.resolve("settings.preferences_pb") })
         engine = PlaybackEngine(
             ApplicationProvider.getApplicationContext<Context>(), session, settings,
@@ -442,7 +442,7 @@ class PlaybackEngineTest {
     }
 
     private fun notFound() = HttpDataSource.InvalidResponseCodeException(
-        404, "Not Found", null, emptyMap(), DataSpec(Uri.parse("http://asmr.test")), ByteArray(0),
+        404, "Not Found", null, emptyMap(), DataSpec(Uri.parse("https://asmr.test")), ByteArray(0),
     )
 
     private fun idle() = repeat(20) {
