@@ -18,6 +18,7 @@ import de.axelcypher.asmr.server.db.UserStore
 import de.axelcypher.asmr.server.db.SourceAccountStore
 import de.axelcypher.asmr.server.imports.GalleryDlDownloader
 import de.axelcypher.asmr.server.imports.ImportWorker
+import de.axelcypher.asmr.server.imports.PublicProxy
 import de.axelcypher.asmr.server.imports.SourceDownloader
 import de.axelcypher.asmr.server.imports.YtDlpAvatarFetcher
 import de.axelcypher.asmr.server.imports.YtDlpDownloader
@@ -80,7 +81,8 @@ fun main() {
         SecretBox.fromFile(config.dataDir.resolve("source-accounts.key")),
         HttpSessionCheck(HttpClient(CIO) { sessionCheckDefaults() }),
     )
-    val ytDlp = YtDlpDownloader(config.ytDlp)
+    val importProxy = PublicProxy()
+    val ytDlp = YtDlpDownloader(config.ytDlp, importProxy.url)
     val worker = ImportWorker(
         imports = imports,
         items = items,
@@ -114,8 +116,9 @@ fun main() {
         worker = worker,
         sources = sources,
         sso = sso,
+        passwordLogin = config.passwordLogin,
         scanner = scanner,
-        avatarFetcher = YtDlpAvatarFetcher(config.ytDlp, config.dataDir.resolve("tmp")),
+        avatarFetcher = YtDlpAvatarFetcher(config.ytDlp, config.dataDir.resolve("tmp"), proxy = importProxy.url),
         mediaDir = config.mediaDir,
         coverDir = coverDir,
         avatarDir = config.dataDir.resolve("avatars").createDirectories(),

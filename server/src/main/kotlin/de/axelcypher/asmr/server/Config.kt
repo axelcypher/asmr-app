@@ -17,6 +17,8 @@ data class Config(
     /** Wie oft der Medienordner nach neuen Dateien durchsucht wird. */
     val scanIntervalMinutes: Int,
     val oidc: OidcConfig?,
+    /** Anmeldung mit Benutzername und Passwort; abschaltbar nur mit SSO. */
+    val passwordLogin: Boolean = true,
     /** Schlüssel für Agenten (MCP und API); null schaltet den Zugang ab. */
     val agentKey: String? = null,
     /** Konto, als das der Schlüssel handelt; fehlt es, wird es als Admin ohne Passwort angelegt. */
@@ -45,6 +47,8 @@ data class Config(
             }
             val publicUrl = value("ASMR_PUBLIC_URL")?.trimEnd('/')
             require(oidc == null || publicUrl != null) { "ASMR_PUBLIC_URL wird für SSO benötigt" }
+            val passwordLogin = value("ASMR_PASSWORD_LOGIN")?.trim()?.lowercase()?.toBooleanStrict() ?: true
+            require(passwordLogin || oidc != null) { "ASMR_PASSWORD_LOGIN=false geht nur mit eingerichtetem SSO" }
             return Config(
                 port = value("ASMR_PORT")?.toInt() ?: 8080,
                 dataDir = Path(value("ASMR_DATA_DIR") ?: "/data"),
@@ -54,6 +58,7 @@ data class Config(
                 galleryDl = value("ASMR_GALLERYDL") ?: "gallery-dl",
                 scanIntervalMinutes = value("ASMR_SCAN_INTERVAL_MINUTES")?.toInt() ?: 30,
                 oidc = oidc,
+                passwordLogin = passwordLogin,
                 agentKey = value("ASMR_AGENT_API_KEY")?.trim()?.also {
                     require(it.length >= 32) { "ASMR_AGENT_API_KEY braucht mindestens 32 Zeichen" }
                 },

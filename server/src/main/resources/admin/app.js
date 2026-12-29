@@ -199,7 +199,7 @@ async function renderLogin() {
   clear(root, h('div', { class: 'login card stack' },
     h('h1', {}, 'ASMR Admin'),
     config.sso && h('button', { class: 'primary', onclick: startSso, style: { width: '100%' } }, `Mit ${config.sso.providerName} anmelden`),
-    h('form', { class: 'stack', onsubmit: submit }, username, password, h('button', { type: 'submit', style: { width: '100%' } }, 'Mit Passwort anmelden')),
+    config.passwordLogin && h('form', { class: 'stack', onsubmit: submit }, username, password, h('button', { type: 'submit', style: { width: '100%' } }, 'Mit Passwort anmelden')),
   ));
 }
 
