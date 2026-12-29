@@ -8,7 +8,6 @@ import de.axelcypher.asmr.api.SsoExchangeRequest
 import de.axelcypher.asmr.server.ApiException
 import de.axelcypher.asmr.server.Services
 import de.axelcypher.asmr.server.auth.OidcException
-import de.axelcypher.asmr.server.auth.Passwords
 import de.axelcypher.asmr.server.setSessionCookieIfWeb
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.receive
@@ -22,14 +21,17 @@ import io.ktor.server.routing.route
 /** Öffentliche Endpunkte rund um die Anmeldung. */
 fun Route.authRoutes(services: Services) = route("/auth") {
     get("/config") {
-        call.respond(AuthConfigDto(passwordLogin = true, sso = services.sso?.let { SsoConfigDto(it.providerName) }))
+        call.respond(AuthConfigDto(passwordLogin = services.passwordLogin, sso = services.sso?.let { SsoConfigDto(it.providerName) }))
     }
 
     post("/login") {
+        if (!services.passwordLogin) throw ApiException(HttpStatusCode.Forbidden, "Die Anmeldung mit Passwort ist abgeschaltet")
         val request = call.receive<LoginRequest>()
-        val user = services.users.byUsername(request.username.trim())
-        val hash = user?.passwordHash
-        if (user == null || hash == null || !Passwords.verify(request.password, hash)) {
+        val username = request.username.trim()
+        val user = services.users.byUsername(username)
+        val valid = services.loginThrottle.verify(username, request.password, user?.passwordHash)
+            ?: throw ApiException(HttpStatusCode.TooManyRequests, "Zu viele Fehlversuche, bitte in 15 Minuten erneut versuchen")
+        if (user == null || !valid) {
             throw ApiException(HttpStatusCode.Unauthorized, "Benutzername oder Passwort falsch")
         }
         val token = services.users.createSession(user.id)

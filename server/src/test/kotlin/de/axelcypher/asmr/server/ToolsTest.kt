@@ -43,7 +43,7 @@ class ToolsTest : LibraryFixture() {
             """.trimMargin(),
         )
         file.toFile().setExecutable(true)
-        return YtDlpAvatarFetcher(file.toString(), root.resolve("tmp"), timeout)
+        return YtDlpAvatarFetcher(file.toString(), root.resolve("tmp"), timeout, "http://127.0.0.1:1")
     }
 
     @Test
@@ -56,6 +56,7 @@ class ToolsTest : LibraryFixture() {
         fetcher("cp '$root'/*.jpg \"\$out/\"; mkdir \"\$out/ordner.jpg\"; echo kaputt > \"\$out/kaputt.jpg\"").fetch(url, target)
         assertEquals(90 to 88, ImageIO.read(target.toFile()).let { it.width to it.height })
         assertEquals(listOf("--", url), root.resolve("argumente").readLines().takeLast(2))
+        assertTrue("--proxy=http://127.0.0.1:1" in root.resolve("argumente").readLines())
         assertEquals(emptyList(), root.resolve("tmp").listDirectoryEntries())
     }
 
@@ -72,6 +73,13 @@ class ToolsTest : LibraryFixture() {
     private fun ffmpeg(vararg arguments: String): Boolean = runCatching {
         ProcessBuilder("ffmpeg", "-v", "error", "-y", *arguments).inheritIO().start().waitFor() == 0
     }.getOrDefault(false)
+
+    @Test
+    fun `keine ausnahmen vom proxy aus der umgebung`() = runBlocking {
+        assumeTrue("braucht env", Path.of("/usr/bin/env").exists())
+        val names = runTool(listOf("/usr/bin/env")).output.lines().map { it.substringBefore('=').lowercase() }
+        assertTrue("path" in names && "no_proxy" !in names)
+    }
 
     @Test
     fun `haengende programme werden beendet`() = runBlocking {

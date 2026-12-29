@@ -27,6 +27,8 @@ class YtDlpAvatarFetcher(
     private val executable: String,
     private val tempRoot: Path,
     private val timeout: Duration = 2.minutes,
+    /** Adresse eines [PublicProxy]; null lädt ohne ihn (nur für Tests). */
+    private val proxy: String? = null,
 ) : AvatarFetcher {
 
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
@@ -34,8 +36,8 @@ class YtDlpAvatarFetcher(
         val work = Files.createTempDirectory(tempRoot.createDirectories(), "avatar")
         try {
             val output = runTool(
-                listOf(
-                    executable, "--skip-download", "--write-all-thumbnails", "--convert-thumbnails", "jpg",
+                listOfNotNull(
+                    executable, proxy?.let { "--proxy=$it" }, "--skip-download", "--write-all-thumbnails", "--convert-thumbnails", "jpg",
                     "--playlist-items", "0", "--no-progress",
                     "--output", work.resolve("thumb.%(ext)s").toString(), "--", url,
                 ),

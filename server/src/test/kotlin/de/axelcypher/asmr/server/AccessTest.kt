@@ -2,6 +2,7 @@ package de.axelcypher.asmr.server
 
 import de.axelcypher.asmr.api.ChangePasswordRequest
 import de.axelcypher.asmr.api.FolderAccessDto
+import de.axelcypher.asmr.api.ImportJobDto
 import de.axelcypher.asmr.api.ImportRequest
 import de.axelcypher.asmr.api.LoginRequest
 import de.axelcypher.asmr.api.UpdateUserRequest
@@ -73,8 +74,30 @@ class AccessTest : LibraryFixture() {
     @Test
     fun `import weist unvollstaendige adressen sofort ab`() = api { client ->
         val token = users.createSession(user("alice"))
-        for (url in listOf("", "regen", "/etc/passwd", "-J", "http://")) {
+        for (url in listOf("", "regen", "/etc/passwd", "-J", "http://", "http://localhost/x", "http://192.168.1.1/", "http://[::1]:8080/", "https://a@127.0.0.1/")) {
             assertEquals(HttpStatusCode.BadRequest, client.call("POST", "/api/imports", token, ImportRequest(url)).status, url)
         }
+    }
+
+    @Test
+    fun `importe sieht nur wer sie gestartet hat und jeder admin`() = api { client ->
+        val alice = user("alice")
+        val bob = user("bob")
+        val job = imports.create("https://video.example.test/1", alice)
+        suspend fun seen(id: Long) = users.createSession(id).let { token ->
+            client.call("GET", "/api/imports", token).body<List<ImportJobDto>>().map { it.id } to
+                client.call("GET", "/api/imports/${job.id}", token).status
+        }
+        assertEquals(listOf(job.id) to HttpStatusCode.OK, seen(alice))
+        assertEquals(emptyList<Long>() to HttpStatusCode.NotFound, seen(bob))
+        assertEquals(listOf(job.id) to HttpStatusCode.OK, seen(user("chefin", isAdmin = true)))
+    }
+
+    @Test
+    fun `zu viele falsche passwoerter sperren die anmeldung`() = api { client ->
+        users.create("alice", "geheimes-passwort", isAdmin = false)
+        suspend fun login(password: String) = client.call("POST", "/api/auth/login", body = LoginRequest("alice", password)).status
+        repeat(10) { assertEquals(HttpStatusCode.Unauthorized, login("falsch")) }
+        assertEquals(HttpStatusCode.TooManyRequests, login("geheimes-passwort"))
     }
 }

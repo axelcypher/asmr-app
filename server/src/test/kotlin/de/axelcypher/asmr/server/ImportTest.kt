@@ -43,7 +43,7 @@ class ImportTest : LibraryFixture() {
             """.trimMargin(),
         )
         file.toFile().setExecutable(true)
-        return YtDlpDownloader(file.toString())
+        return YtDlpDownloader(file.toString(), "http://127.0.0.1:1")
     }
 
     private fun info(more: String = "") =
@@ -71,6 +71,7 @@ class ImportTest : LibraryFixture() {
         val arguments = root.resolve("argumente").readLines()
         assertEquals(listOf("--", url), arguments.takeLast(2))
         assertTrue("--no-playlist" in arguments)
+        assertEquals("http://127.0.0.1:1", arguments[arguments.indexOf("--proxy") + 1])
         assertEquals(1, arguments.count { it.contains("video.example.test") })
     }
 
