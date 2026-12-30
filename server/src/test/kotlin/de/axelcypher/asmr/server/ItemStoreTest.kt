@@ -1,6 +1,7 @@
 package de.axelcypher.asmr.server
 
 import de.axelcypher.asmr.api.FolderAccessDto
+import de.axelcypher.asmr.api.isNew
 import de.axelcypher.asmr.server.db.CreatorStore
 import de.axelcypher.asmr.server.db.ItemQuery
 import de.axelcypher.asmr.server.db.Viewer
@@ -90,5 +91,16 @@ class ItemStoreTest : LibraryFixture() {
         }
         assertEquals("https://patreon.com/alt", CreatorStore.link("patreon.com/alt").url)
         assertEquals(3, creators.get("Creator A").links.size)
+    }
+
+    @Test
+    fun `tracks gelten fuenf tage lang als neu`() = runBlocking {
+        val added = now
+        val track = items.get(item("a.mp3"), Viewer(user("alice")))!!
+        val fiveDays = 5 * 24 * 60 * 60 * 1000L
+        assertEquals(true, track.isNew(added))
+        assertEquals(true, track.isNew(added + fiveDays - 1))
+        assertEquals(false, track.isNew(added + fiveDays))
+        assertEquals(false, track.copy(newUntil = null).isNew(added), "ältere Server liefern das Feld nicht")
     }
 }

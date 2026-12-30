@@ -352,7 +352,7 @@ async function renderTracks(el) {
           onchange: (e) => { e.target.checked ? trackState.selected.add(item.id) : trackState.selected.delete(item.id); renderBulk(); },
         })),
         h('td', {}, item.hasCover ? h('img', { class: 'thumb', src: `/api/items/${item.id}/cover?v=${trackState.coverVersion || 0}`, loading: 'lazy' }) : h('div', { class: 'thumb' })),
-        h('td', {}, h('div', { class: 'title' }, item.title)),
+        h('td', {}, h('div', { class: 'title' }, item.title, item.newUntil > Date.now() && h('span', { class: 'badge new' }, 'Neu'))),
         h('td', {}, item.creator || ''),
         h('td', { class: 'muted', title: item.skips.length ? `Datei: ${formatDuration(item.durationSeconds)}` : '' }, formatDuration(playedSeconds(item)), item.skips.length > 0 && ' ✂'),
         h('td', { class: 'muted small' }, item.folder || '–'),

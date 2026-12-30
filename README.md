@@ -23,6 +23,8 @@ mit Trigger-Tags, und Inhalte sollen per yt-dlp direkt auf dem Server importiert
   Passwort in `admin-password.txt` im Datenordner. Nach der ersten Anmeldung ändern und die Datei löschen.
 - **Bibliothek:** Titel, Creator, Länge, Trigger-Tags, Cover; Suche, Filter nach mehreren Tags,
   Creator und Favoriten, Sortierung nach Titel, Datum oder zufällig.
+- **Neu:** Tracks tragen fünf Tage lang nach dem Hinzufügen das Kennzeichen "Neu", in der App und in der Weboberfläche.
+  Die Dauer steht nur im Server (`NEW_FOR` in `ItemStore.kt`), die App braucht dafür kein Update.
 - **Streaming:** `GET /api/items/{id}/audio` mit Range-Requests (Spulen in Media3, Downloads).
 - **Import:** `POST /api/imports` mit einer URL; yt-dlp lädt Audio (ohne Neukodierung), Cover und
   Metadaten. Trigger-Tags werden aus Titel und Beschreibung abgeleitet. Doppelte Quellen werden
