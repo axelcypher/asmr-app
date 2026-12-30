@@ -11,6 +11,7 @@ import de.axelcypher.asmr.server.library.isVideo
 import kotlinx.serialization.builtins.ListSerializer
 import java.sql.Connection
 import java.sql.ResultSet
+import kotlin.time.Duration.Companion.days
 
 data class NewItem(
     val title: String,
@@ -82,6 +83,9 @@ data class ItemQuery(
 
 /** Ordner eines relativen Pfads, "" für die oberste Ebene. */
 fun folderOf(audioPath: String) = audioPath.substringBeforeLast('/', missingDelimiterValue = "")
+
+/** So lange nach dem Hinzufügen tragen Tracks in App und Weboberfläche das Kennzeichen "Neu". */
+val NEW_FOR = 5.days
 
 class ItemStore(private val db: Database, private val now: () -> Long = System::currentTimeMillis) {
 
@@ -429,6 +433,7 @@ class ItemStore(private val db: Database, private val now: () -> Long = System::
             isVideo = isVideo(audioPath),
             hasOwnCover = coverPath != null && coverPath.substringBeforeLast('.') == audioPath.substringBeforeLast('.'),
             skips = getSkips(),
+            newUntil = getLong("added_at") + NEW_FOR.inWholeMilliseconds,
         )
     }
 

@@ -84,7 +84,12 @@ data class ItemDto(
     val hasOwnCover: Boolean = false,
     /** Teile, die der Player überspringt; [durationSeconds] bleibt die Länge der Datei, siehe [playedSeconds]. */
     val skips: List<SkipDto> = emptyList(),
+    /** Bis zu diesem Zeitpunkt gilt der Track als neu; wie lange, legt der Server fest. */
+    val newUntil: Long? = null,
 )
+
+/** Ist der Track zum Zeitpunkt [now] noch neu in der Bibliothek? */
+fun ItemDto.isNew(now: Long = System.currentTimeMillis()): Boolean = newUntil.let { it != null && now < it }
 
 @Serializable
 data class ItemPage(val items: List<ItemDto>, val total: Int, val page: Int, val pageSize: Int)

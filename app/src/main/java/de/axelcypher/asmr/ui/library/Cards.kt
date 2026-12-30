@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import de.axelcypher.asmr.api.ItemDto
+import de.axelcypher.asmr.api.isNew
 import de.axelcypher.asmr.api.playedSeconds
 import de.axelcypher.asmr.data.api.AsmrClient
 import de.axelcypher.asmr.playback.OfflineState
@@ -73,7 +74,7 @@ fun Cover(url: String?, placeholder: ImageVector, modifier: Modifier = Modifier,
     }
 }
 
-/** Track-Kachel mit Cover, Dauer, Offline-Badge und Menü per langem Tippen. */
+/** Track-Kachel mit Cover, Dauer, Neu- und Offline-Badge und Menü per langem Tippen. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackCard(
@@ -96,6 +97,7 @@ fun TrackCard(
             item.playedSeconds?.let {
                 Badge(formatDuration(it), Modifier.align(Alignment.BottomEnd))
             }
+            if (item.isNew()) NewBadge(Modifier.align(Alignment.TopStart))
             if (download != null) {
                 Badge(if (download.downloaded) "✓ offline" else "${download.percent} %", Modifier.align(Alignment.BottomStart))
             }
@@ -180,3 +182,8 @@ fun Badge(
 @Composable
 fun CuratedBadge(modifier: Modifier = Modifier) =
     Badge("Kuratiert", modifier, background = MaterialTheme.colorScheme.primary, color = MaterialTheme.colorScheme.onPrimary)
+
+/** Kennzeichnet Tracks, die erst seit Kurzem in der Bibliothek sind. */
+@Composable
+fun NewBadge(modifier: Modifier = Modifier) =
+    Badge("Neu", modifier, background = MaterialTheme.colorScheme.primary, color = MaterialTheme.colorScheme.onPrimary)
